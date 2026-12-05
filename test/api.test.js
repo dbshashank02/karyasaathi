@@ -308,4 +308,40 @@ test('OTP login, multilingual voice NLU, bookings, ratings, and worker directory
   assert.equal(tAccRes.status, 200);
   const tAcc = await tAccRes.json();
   assert.equal(tAcc.booking.status, 'accepted');
+
+  // 16. Guest single-LLM Voice Login (webhook + request_login_otp + verify_login_otp + no-store headers)
+  const appJsRes = await fetch(BASE + '/app.js');
+  assert.equal(appJsRes.status, 200);
+  assert.match(appJsRes.headers.get('cache-control') || '', /no-store/);
+
+  const guestId = 'guest-test123';
+  await call('POST', '/api/screen-state', { userId: guestId, lang: 'en', screen: { tab: 'voiceKyc', summary: 'Voice login screen' } });
+  const loginHook = await call('POST', '/api/heykoala/webhook', { metadata: { userId: guestId, mode: 'login', lang: 'en' } });
+  assert.equal(loginHook.status, 200);
+  assert.equal(loginHook.data.tools.length, 3);
+  assert.match(loginHook.data.first_message, /full name/i);
+
+  const lOtpRes = await fetch(`${BASE}/api/heykoala/tools/login-otp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-tool-secret': toolSecret },
+    body: JSON.stringify({ guestId, name: 'Meena', phone: '9888777666', lang: 'en' }),
+  });
+  assert.equal(lOtpRes.status, 200);
+  const lOtp = await lOtpRes.json();
+  assert.match(lOtp.demoOtp, /^\d{4}$/);
+
+  const lVerRes = await fetch(`${BASE}/api/heykoala/tools/login-verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-tool-secret': toolSecret },
+    body: JSON.stringify({ guestId, otp: lOtp.demoOtp }),
+  });
+  assert.equal(lVerRes.status, 200);
+  const lVer = await lVerRes.json();
+  assert.equal(lVer.user.name, 'Meena');
+  assert.equal(lVer.user.kycMethod, 'voice');
+
+  const guestPoll = await call('GET', `/api/events/poll?userId=${guestId}`);
+  assert.equal(guestPoll.status, 200);
+  assert.ok(guestPoll.data.events.some((ev) => ev.type === 'kyc_progress' && ev.demoOtp === lOtp.demoOtp));
+  assert.ok(guestPoll.data.events.some((ev) => ev.type === 'voice_logged_in' && ev.user.name === 'Meena'));
 });

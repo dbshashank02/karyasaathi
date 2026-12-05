@@ -169,22 +169,30 @@ async function speakText(text) {
       activeAudio = audio;
       return await new Promise((resolve) => {
         let settled = false;
+        let fallbackStarted = false;
         const cleanup = () => {
           if (settled) return;
           settled = true;
+          audio.onended = null;
+          audio.onerror = null;
+          try { audio.pause(); audio.src = ''; } catch {}
           if (activeAudio === audio) activeAudio = null;
           if (activeObjectUrl === url) { URL.revokeObjectURL(url); activeObjectUrl = null; }
           resolve();
         };
-        audio.onended = cleanup;
-        audio.onerror = () => {
+        const runFallback = () => {
           cleanup();
-          if (myEpoch === speechEpoch) browserSpeak(cleanText, myEpoch).then(resolve);
+          if (fallbackStarted) return;
+          fallbackStarted = true;
+          if (myEpoch === speechEpoch && !koalaCall && !koalaConnecting) {
+            browserSpeak(cleanText, myEpoch).then(resolve);
+          } else {
+            resolve();
+          }
         };
-        audio.play().catch(() => {
-          cleanup();
-          if (myEpoch === speechEpoch) browserSpeak(cleanText, myEpoch).then(resolve);
-        });
+        audio.onended = cleanup;
+        audio.onerror = runFallback;
+        audio.play().catch(runFallback);
       });
     }
   } catch (err) {
@@ -193,7 +201,7 @@ async function speakText(text) {
     if (ttsAbort === ctrl) ttsAbort = null;
   }
 
-  if (myEpoch === speechEpoch) {
+  if (myEpoch === speechEpoch && !koalaCall && !koalaConnecting) {
     await browserSpeak(cleanText, myEpoch);
   }
 }
@@ -322,7 +330,16 @@ $('brandLink').onclick = (e) => {
   show();
 };
 
+let guestCleanupFn = null;
+function clearGuestEvents() {
+  if (guestCleanupFn) {
+    try { guestCleanupFn(); } catch {}
+    guestCleanupFn = null;
+  }
+}
+
 function logout() {
+  clearGuestEvents();
   stopSpeech();
   stopListening();
   endKoalaCall();
@@ -339,15 +356,19 @@ function logout() {
 }
 
 function pushPreLogin(view) {
+  clearGuestEvents();
   stopSpeech();
   stopListening();
+  endKoalaCall();
   preLoginStack.push(view);
   show();
 }
 
 function popPreLogin() {
+  clearGuestEvents();
   stopSpeech();
   stopListening();
+  endKoalaCall();
   if (preLoginStack.length > 1) preLoginStack.pop();
   else preLoginStack = ['home'];
   show();
@@ -501,8 +522,35 @@ function workerVoiceKycView() {
   let demoOtp = '';
   let otpToken = '';
   let promptMsg = L('kycAskName');
+  let cancelled = false;
+  let usingLlm = false;
+  const guestId = `guest-${Math.random().toString(36).slice(2, 10)}`;
+
+  let gEs = null;
+  let gPoll = null;
+  const cleanupLocal = () => {
+    cancelled = true;
+    if (gEs) { try { gEs.close(); } catch {} gEs = null; }
+    if (gPoll) { clearInterval(gPoll); gPoll = null; }
+  };
+  clearGuestEvents();
+  guestCleanupFn = cleanupLocal;
+
+  const syncGuestScreen = () => {
+    api('/api/screen-state', 'POST', {
+      userId: guestId,
+      lang,
+      screen: {
+        tab: 'voiceKyc',
+        pageTitle: L('kycTitle'),
+        formDraft: { step, name: kycName, phone: kycPhone, demoOtp: demoOtp ? 'shown' : '' },
+        summary: `Voice Login step=${step}, name=${kycName || 'empty'}, phone=${kycPhone || 'empty'}${demoOtp ? ', OTP shown: ' + demoOtp : ''}.`,
+      },
+    }).catch(() => {});
+  };
 
   const render = () => {
+    if (cancelled) return;
     app.innerHTML = `<section class="card narrow" style="max-width:600px;">
       <div class="row" style="margin-bottom:14px;">
         <button type="button" class="back-btn" id="backBtn">← ${esc(L('back'))}</button>
@@ -522,10 +570,9 @@ function workerVoiceKycView() {
         <div class="kyc-controls">
           <button type="button" id="kycMic" class="mic-big" aria-label="Speak">🎤</button>
           <div style="flex:1; min-width:140px;">
-            <strong id="kycMicState">${esc(L('tapMic'))}</strong>
+            <strong id="kycMicState">${esc(usingLlm ? L('listeningNow') : L('tapMic'))}</strong>
             <div class="small" style="color:#cbd5e1;">${esc(L('kycSub'))}</div>
           </div>
-          <button type="button" class="ghost small" id="kycReplay" style="background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.2);">🔊 ${esc(L('kycReplay'))}</button>
         </div>
       </div>
       <form id="kycFallback" class="chatbar" style="margin-top:14px;">
@@ -536,7 +583,6 @@ function workerVoiceKycView() {
     </section>`;
 
     $('backBtn').onclick = popPreLogin;
-    $('kycReplay').onclick = () => speakText(promptMsg);
     if ($('fillVoiceOtp')) $('fillVoiceOtp').onclick = () => handleAnswer(demoOtp);
     $('kycFallback').onsubmit = (e) => {
       e.preventDefault();
@@ -544,23 +590,139 @@ function workerVoiceKycView() {
       if (val) handleAnswer(val);
     };
     $('kycMic').onclick = () => {
+      if (usingLlm) {
+        if (koalaCall || koalaConnecting) endKoalaCall().then(() => { usingLlm = false; render(); });
+        else startGuestLlmLogin();
+        return;
+      }
       if (isListening) stopListening();
       else startMicCapture(handleAnswer);
     };
     syncMicButtons();
+    syncGuestScreen();
   };
 
   const askAndListen = async (msg) => {
+    if (cancelled || usingLlm || koalaCall || koalaConnecting) return;
+    stopSpeech();
+    stopListening();
     const myEpochBefore = speechEpoch + 1;
     promptMsg = msg;
     render();
     await speakText(msg);
-    if (speechEpoch === myEpochBefore && preLoginStack[preLoginStack.length - 1] === 'voiceKyc' && !session) {
+    await new Promise((r) => setTimeout(r, 250));
+    if (!cancelled && !usingLlm && !koalaCall && !koalaConnecting && speechEpoch === myEpochBefore && preLoginStack[preLoginStack.length - 1] === 'voiceKyc' && !session) {
       startMicCapture(handleAnswer);
     }
   };
 
+  const finishVoiceLogin = async (userObj) => {
+    if (cancelled) return;
+    cleanupLocal();
+    stopSpeech();
+    stopListening();
+    await new Promise((r) => setTimeout(r, 900));
+    await endKoalaCall();
+    session = userObj;
+    localStorage.setItem('kaam_session', JSON.stringify(session));
+    currentTab = 'home';
+    tabHistory = [];
+    show();
+  };
+
+  const onGuestEvent = (ev) => {
+    if (!ev || cancelled) return;
+    if (ev.type === 'kyc_progress') {
+      kycName = ev.name || kycName;
+      kycPhone = ev.phone || kycPhone;
+      demoOtp = ev.demoOtp || demoOtp;
+      otpToken = ev.otpToken || otpToken;
+      step = ev.step || 'otp';
+      promptMsg = L('kycAskOtp', { otp: demoOtp.split('').join(' ') });
+      render();
+    } else if (ev.type === 'voice_logged_in' && ev.user) {
+      finishVoiceLogin(ev.user);
+    }
+  };
+
+  const startGuestEvents = () => {
+    const isServerless = /vercel\.app$/i.test(window.location.hostname);
+    if (!isServerless) {
+      gEs = new EventSource(`/api/events?userId=${encodeURIComponent(guestId)}`);
+      gEs.onmessage = (e) => { try { onGuestEvent(JSON.parse(e.data)); } catch {} };
+      gEs.onerror = () => {
+        if (gEs) { try { gEs.close(); } catch {} gEs = null; }
+        if (!gPoll && !cancelled) gPoll = setInterval(pollGuest, 900);
+      };
+    } else {
+      gPoll = setInterval(pollGuest, 900);
+    }
+  };
+
+  async function pollGuest() {
+    if (cancelled) return;
+    try {
+      const { events } = await api(`/api/events/poll?userId=${encodeURIComponent(guestId)}`);
+      if (Array.isArray(events)) events.forEach(onGuestEvent);
+    } catch {}
+  }
+
+  async function startGuestLlmLogin() {
+    if (cancelled || koalaConnecting || koalaCall) return false;
+    const myEpoch = ++koalaEpoch;
+    koalaConnecting = true;
+    stopSpeech();
+    stopListening();
+    syncGuestScreen();
+    if (window.HeyKoalaCall) {
+      try {
+        const tokRes = await api('/api/heykoala/token', 'POST', { userId: guestId, lang, mode: 'login' });
+        if (cancelled || myEpoch !== koalaEpoch) { koalaConnecting = false; return false; }
+        if (tokRes.available && tokRes.token) {
+          usingLlm = true;
+          stopSpeech();
+          stopListening();
+          const call = new window.HeyKoalaCall();
+          koalaCall = call;
+          koalaStatus = 'connecting';
+          render();
+          showVoiceBanner('🎙️ <strong>Connecting to KaryaSaathi AI...</strong>');
+          call.on('status', (st) => {
+            if (call !== koalaCall || cancelled) return;
+            koalaStatus = st;
+            if (st !== 'connecting') koalaConnecting = false;
+            const kMic = $('kycMic');
+            if (kMic) kMic.classList.toggle('live', st !== 'idle' && st !== 'ended');
+            if (st === 'connecting') showVoiceBanner('🎙️ <strong>Connecting to KaryaSaathi AI...</strong>');
+            else if (st === 'listening') showVoiceBanner(`🎙️ <strong>${esc(L('listeningNow'))}</strong>`);
+            else if (st === 'thinking') showVoiceBanner('🤖 <strong>Thinking...</strong>');
+            else if (st === 'ended') { endKoalaCall(); usingLlm = false; }
+          });
+          call.on('transcript', (tr) => {
+            if (call !== koalaCall || !tr || !tr.text || cancelled) return;
+            if (tr.speaker === 'agent') {
+              promptMsg = tr.text;
+              if ($('kycPrompt')) $('kycPrompt').textContent = tr.text;
+            }
+            showVoiceBanner(`<strong>${tr.speaker === 'agent' ? 'KaryaSaathi' : 'You'}:</strong> ${esc(tr.text)}`, tr.final ? 7000 : 0);
+          });
+          call.on('error', () => {
+            if (call !== koalaCall || cancelled) return;
+            endKoalaCall();
+            usingLlm = false;
+          });
+          await call.start({ token: tokRes.token });
+          return true;
+        }
+      } catch {}
+    }
+    koalaConnecting = false;
+    usingLlm = false;
+    return false;
+  }
+
   async function handleAnswer(raw) {
+    if (cancelled) return;
     const errEl = $('kycErr');
     if (errEl) errEl.textContent = '';
 
@@ -578,6 +740,7 @@ function workerVoiceKycView() {
       kycPhone = digits;
       try {
         const res = await api('/api/auth/request-otp', 'POST', { role: 'worker', name: kycName, phone: kycPhone, lang });
+        if (cancelled) return;
         demoOtp = res.demoOtp;
         otpToken = res.otpToken || '';
         step = 'otp';
@@ -592,20 +755,21 @@ function workerVoiceKycView() {
       const otp = parseSpokenDigits(raw).slice(0, 4);
       if (otp.length !== 4) return askAndListen(L('kycBadOtp'));
       try {
-        session = await api('/api/auth/verify-otp', 'POST', {
+        const userObj = await api('/api/auth/verify-otp', 'POST', {
           role: 'worker', name: kycName, phone: kycPhone, otp, otpToken, lang, method: 'voice',
         });
-        localStorage.setItem('kaam_session', JSON.stringify(session));
-        currentTab = 'home';
-        tabHistory = [];
-        show();
+        await finishVoiceLogin(userObj);
       } catch {
         return askAndListen(L('kycBadOtp'));
       }
     }
   }
 
-  askAndListen(promptMsg);
+  render();
+  startGuestEvents();
+  startGuestLlmLogin().then((started) => {
+    if (!started && !cancelled) askAndListen(promptMsg);
+  });
 }
 
 async function quickLogin(role, name, phone) {
@@ -882,7 +1046,7 @@ async function startLiveKoalaCall(autoTriggered) {
           endKoalaCall();
           if (!autoTriggered) {
             showVoiceBanner(`🎙️ <strong>${esc(L('listeningNow'))}</strong>`);
-            startMicCapture(handleWorkerVoiceCommand);
+            startMicCapture((t) => handleWorkerVoiceCommand(t, true));
           }
         });
         await call.start({ token: tokRes.token });
@@ -895,7 +1059,7 @@ async function startLiveKoalaCall(autoTriggered) {
   if (myEpoch !== koalaEpoch || !session) return;
   if (!autoTriggered) {
     showVoiceBanner(`🎙️ <strong>${esc(L('listeningNow'))}</strong>`);
-    startMicCapture(handleWorkerVoiceCommand);
+    startMicCapture((t) => handleWorkerVoiceCommand(t, true));
   }
 }
 
@@ -938,7 +1102,7 @@ function applyUiAction(a) {
   }
 }
 
-async function handleWorkerVoiceCommand(rawText) {
+async function handleWorkerVoiceCommand(rawText, fromMic = false) {
   const text = String(rawText || '').trim();
   if (!text) return;
   showVoiceBanner(`🗣️ ${esc(text)} ...`);
@@ -955,13 +1119,13 @@ async function handleWorkerVoiceCommand(rawText) {
     if (res.action) applyUiAction(res.action);
     else if (currentTab === 'home' && session.role === 'worker') refreshWorkerHome();
 
-    // Speak ONLY via single fallback TTS if no live HeyKoala LLM call is connected
-    if (!koalaCall && !koalaConnecting && autoSpeakPage) {
+    // Speak ONLY via single fallback TTS if invoked by offline mic AND no live HeyKoala LLM call is connected
+    if (fromMic && !koalaCall && !koalaConnecting) {
       const myEpoch = speechEpoch + 1;
       await speakText(res.reply);
       if (autoListenMode && speechEpoch === myEpoch && session && !isListening && !koalaCall) {
         showVoiceBanner(`🎙️ <strong>${esc(L('listeningNow'))}</strong>`);
-        startMicCapture(handleWorkerVoiceCommand);
+        startMicCapture((t) => handleWorkerVoiceCommand(t, true));
       }
     }
   } catch (err) {
