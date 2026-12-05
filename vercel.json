@@ -4,11 +4,12 @@
   "outputDirectory": "public",
   "functions": {
     "api/index.js": {
-      "includeFiles": "data.json",
+      "includeFiles": "{data.json,public/**}",
       "maxDuration": 30
     }
   },
   "rewrites": [
+    { "source": "/", "destination": "/index.html" },
     { "source": "/api/(.*)", "destination": "/api/index.js" }
   ]
 }

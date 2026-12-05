@@ -188,11 +188,16 @@ const BOT_TEXT = {
 
 function readSeedData() {
   try {
-    const raw = fs.readFileSync(path.join(__dirname, 'data.json'), 'utf8');
-    const d = JSON.parse(raw);
+    const d = require('./data.json');
     return { users: d.users || [], jobs: d.jobs || [], bookings: d.bookings || [] };
   } catch {
-    return { users: [], jobs: [], bookings: [] };
+    try {
+      const raw = fs.readFileSync(path.join(__dirname, 'data.json'), 'utf8');
+      const d = JSON.parse(raw);
+      return { users: d.users || [], jobs: d.jobs || [], bookings: d.bookings || [] };
+    } catch {
+      return { users: [], jobs: [], bookings: [] };
+    }
   }
 }
 
@@ -1423,7 +1428,7 @@ function serveStatic(res, p) {
 }
 
 async function handleRequest(req, res) {
-  const url = new URL(req.url, 'http://localhost');
+  const url = new URL(req.url || '/', 'http://localhost');
   try {
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
     return serveStatic(res, url.pathname);
@@ -1440,4 +1445,8 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => console.log(`KaryaSaathi running at http://localhost:${PORT} (host ${HOST})`));
 }
 
-module.exports = { handleRequest, botReply, extractSkill, extractOneShotProfile };
+handleRequest.handleRequest = handleRequest;
+handleRequest.botReply = botReply;
+handleRequest.extractSkill = extractSkill;
+handleRequest.extractOneShotProfile = extractOneShotProfile;
+module.exports = handleRequest;
