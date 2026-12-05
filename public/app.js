@@ -9,13 +9,13 @@ const $ = (id) => document.getElementById(id);
 let session = JSON.parse(localStorage.getItem('kaam_session') || 'null');
 let lang = localStorage.getItem('kaam_lang') || (session && session.lang) || 'en';
 let dark = localStorage.getItem('kaam_dark') === '1';
-let autoSpeakPage = localStorage.getItem('kaam_autospeak') !== '0';
+let autoSpeakPage = localStorage.getItem('kaam_autospeak') === '1';
 let autoListenMode = localStorage.getItem('kaam_autolisten') === '1';
 let currentTab = 'home';
 let tabHistory = [];
 let preLoginStack = ['home'];
 
-// Strict single-voice & single-mic concurrency guards (prevents overlapping voices!)
+// Strict single-voice & single-mic concurrency guards (ONLY one LLM voice speaks!)
 let speechEpoch = 0;
 let ttsAbort = null;
 let activeAudio = null;
@@ -28,7 +28,12 @@ let eventSource = null;
 let pollTimer = null;
 let koalaCall = null;
 let koalaStatus = 'idle';
+let koalaConnecting = false;
+let koalaEpoch = 0;
 let greetedSessionId = null;
+let navSeq = 0;
+let latestScreen = null;
+let screenSyncTimer = null;
 
 const SKILLS = Object.keys(window.KS_I18N.skills);
 const CITIES = window.KS_I18N.cities;
@@ -121,7 +126,7 @@ function syncMicButtons() {
 }
 
 function browserSpeak(text, myEpoch) {
-  if (myEpoch !== speechEpoch || !('speechSynthesis' in window)) return Promise.resolve();
+  if (koalaCall || koalaConnecting || myEpoch !== speechEpoch || !('speechSynthesis' in window)) return Promise.resolve();
   return new Promise((resolve) => {
     try { speechSynthesis.cancel(); } catch {}
     const u = new SpeechSynthesisUtterance(text);
@@ -131,12 +136,13 @@ function browserSpeak(text, myEpoch) {
     const guard = setTimeout(done, 15000);
     u.onend = () => { clearTimeout(guard); done(); };
     u.onerror = () => { clearTimeout(guard); done(); };
-    if (myEpoch !== speechEpoch) { clearTimeout(guard); return done(); }
+    if (koalaCall || koalaConnecting || myEpoch !== speechEpoch) { clearTimeout(guard); return done(); }
     speechSynthesis.speak(u);
   });
 }
 
 async function speakText(text) {
+  if (koalaCall || koalaConnecting || (koalaStatus !== 'idle' && koalaStatus !== 'ended')) return;
   const cleanText = String(text || '').trim().slice(0, 450);
   if (!cleanText) return;
   stopSpeech();
@@ -153,10 +159,10 @@ async function speakText(text) {
       body: JSON.stringify(payload),
       signal: ctrl.signal,
     });
-    if (myEpoch !== speechEpoch) return;
+    if (myEpoch !== speechEpoch || koalaCall || koalaConnecting) return;
     if (res.ok) {
       const blob = await res.blob();
-      if (myEpoch !== speechEpoch) return;
+      if (myEpoch !== speechEpoch || koalaCall || koalaConnecting) return;
       const url = URL.createObjectURL(blob);
       activeObjectUrl = url;
       const audio = new Audio(url);
@@ -260,7 +266,7 @@ function langButtonsHtml() {
   </div>`;
 }
 
-async function setLanguage(nextLang, speakWelcome = false) {
+async function setLanguage(nextLang) {
   lang = nextLang;
   localStorage.setItem('kaam_lang', lang);
   if (session) {
@@ -269,7 +275,32 @@ async function setLanguage(nextLang, speakWelcome = false) {
     api('/api/user/lang', 'PUT', { userId: session.id, lang }).catch(() => {});
   }
   show();
-  if (speakWelcome) await speakText(L('introSpeech'));
+}
+
+function syncScreenState(partial, immediate = false) {
+  if (!session || !session.id) return;
+  latestScreen = {
+    tab: currentTab,
+    pageTitle: $('topTitle') ? $('topTitle').textContent : currentTab,
+    filters: {},
+    visibleItems: [],
+    ...partial,
+  };
+  const sendNow = () => {
+    if (!session || !session.id || !latestScreen) return;
+    api('/api/screen-state', 'POST', { userId: session.id, role: session.role, screen: latestScreen }).catch(() => {});
+  };
+  clearTimeout(screenSyncTimer);
+  if (immediate) sendNow();
+  else screenSyncTimer = setTimeout(sendNow, 150);
+}
+
+async function flushScreenState() {
+  if (!session || !session.id || !latestScreen) return;
+  clearTimeout(screenSyncTimer);
+  try {
+    await api('/api/screen-state', 'POST', { userId: session.id, role: session.role, screen: latestScreen });
+  } catch {}
 }
 
 function wireLangAndTheme(root = document) {
@@ -324,6 +355,8 @@ function popPreLogin() {
 
 function show() {
   applyTheme();
+  stopSpeech();
+  stopListening();
   document.body.classList.toggle('worker-mode', !!(session && session.role === 'worker'));
   document.body.classList.toggle('employer-mode', !!(session && session.role === 'employer'));
 
@@ -394,7 +427,7 @@ function home() {
     </section>`;
 
   app.querySelectorAll('[data-pick-lang]').forEach((b) => {
-    b.onclick = () => setLanguage(b.dataset.pickLang, true);
+    b.onclick = () => setLanguage(b.dataset.pickLang);
   });
   app.querySelector('[data-role="worker"]').onclick = () => pushPreLogin('workerChoice');
   app.querySelector('[data-role="employer"]').onclick = () => pushPreLogin('manualEmployer');
@@ -566,7 +599,6 @@ function workerVoiceKycView() {
         currentTab = 'home';
         tabHistory = [];
         show();
-        speakText(L('kycVerified', { name: session.name }));
       } catch {
         return askAndListen(L('kycBadOtp'));
       }
@@ -675,7 +707,6 @@ let goTab = () => {};
 
 function workerShell() {
   const tabs = workerTabs();
-  const pageGuideKey = { home: 'guideHome', jobs: 'guideJobs', bookings: 'guideBookings', profile: 'guideProfile' };
 
   app.innerHTML = `<div class="workspace">
     <div class="topbar">
@@ -684,7 +715,6 @@ function workerShell() {
         <h2 class="topbar-title" id="topTitle"></h2>
       </div>
       <div class="nav-controls">
-        <button type="button" class="hear-page-btn" id="hearPageBtn">🔊 ${esc(L('listen'))}</button>
         ${langButtonsHtml()}
         <button type="button" class="icon-btn" data-theme-toggle="1" aria-label="Toggle theme">◐</button>
         <button type="button" class="ghost small" id="topOut">${esc(L('signOut'))}</button>
@@ -707,57 +737,59 @@ function workerShell() {
 
   wireLangAndTheme(app);
   $('topOut').onclick = logout;
-  $('hearPageBtn').onclick = () => speakText(L(pageGuideKey[currentTab] || 'guideHome'));
 
-  goTab = (key, fromBack = false, speakGuide = true) => {
+  goTab = (key, fromBack = false) => {
+    stopSpeech();
     stopListening();
+    navSeq++;
     if (!fromBack && key !== currentTab) tabHistory.push(currentTab);
     currentTab = key;
     document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === key));
     const found = tabs.find((t) => t[0] === key);
     if ($('topTitle') && found) $('topTitle').textContent = found[1];
+    syncScreenState({ tab: key, pageTitle: found ? found[1] : key, visibleItems: [], summary: `Viewing ${found ? found[1] : key}` }, true);
     workerTab(key, $('pane'));
-    if (speakGuide && autoSpeakPage && key !== 'home') {
-      speakText(L(pageGuideKey[key] || 'guideHome'));
-    }
   };
 
   $('pageBack').onclick = () => {
     stopSpeech();
     stopListening();
-    if (tabHistory.length > 0) goTab(tabHistory.pop(), true, false);
-    else if (currentTab !== 'home') goTab('home', true, false);
+    if (tabHistory.length > 0) goTab(tabHistory.pop(), true);
+    else if (currentTab !== 'home') goTab('home', true);
     else logout();
   };
 
-  $('globalMicBtn').onclick = () => {
-    if (koalaCall && koalaStatus !== 'idle' && koalaStatus !== 'ended') {
-      endKoalaCall();
-      if (voiceBanner) voiceBanner.classList.add('hidden');
-      return;
-    }
-    if (isListening) {
-      stopListening();
-      if (voiceBanner) voiceBanner.classList.add('hidden');
-      return;
-    }
-    startLiveKoalaCall(false);
-  };
+  $('globalMicBtn').onclick = toggleVoiceAssistant;
 
   document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => goTab(b.dataset.tab); });
   const valid = tabs.some((t) => t[0] === currentTab) ? currentTab : 'home';
-  goTab(valid, true, false);
-  connectWorkerEvents();
+  goTab(valid, true);
+  connectUserEvents();
   if (greetedSessionId !== session.id) {
     greetedSessionId = session.id;
     startLiveKoalaCall(true);
   }
 }
 
+function toggleVoiceAssistant() {
+  if (!session) return;
+  if (koalaConnecting || (koalaCall && koalaStatus !== 'idle' && koalaStatus !== 'ended')) {
+    endKoalaCall();
+    if (voiceBanner) voiceBanner.classList.add('hidden');
+    return;
+  }
+  if (isListening) {
+    stopListening();
+    if (voiceBanner) voiceBanner.classList.add('hidden');
+    return;
+  }
+  startLiveKoalaCall(false);
+}
+
 function startEventPolling() {
-  if (pollTimer || !session || session.role !== 'worker') return;
+  if (pollTimer || !session) return;
   pollTimer = setInterval(async () => {
-    if (!session || session.role !== 'worker') return;
+    if (!session) return;
     try {
       const { events } = await api(`/api/events/poll?userId=${encodeURIComponent(session.id)}`);
       if (Array.isArray(events)) events.forEach(applyUiAction);
@@ -765,8 +797,8 @@ function startEventPolling() {
   }, 1200);
 }
 
-function connectWorkerEvents() {
-  if (!session || session.role !== 'worker') return;
+function connectUserEvents() {
+  if (!session) return;
   if (eventSource) { try { eventSource.close(); } catch {} eventSource = null; }
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   const isServerless = /vercel\.app$/i.test(window.location.hostname);
@@ -784,65 +816,69 @@ function connectWorkerEvents() {
   };
 }
 
-function endKoalaCall() {
-  if (koalaCall) {
-    try { koalaCall.end(); } catch {}
-    koalaCall = null;
-  }
-  koalaStatus = 'idle';
+function syncVoiceUiState(active) {
   const gMic = $('globalMicBtn');
-  if (gMic) { gMic.classList.remove('live'); gMic.textContent = '🎤'; }
+  if (!gMic) return;
+  gMic.classList.toggle('live', !!active);
+  if (session && session.role === 'employer') {
+    gMic.textContent = active ? '⏹ Stop AI' : '🎤 AI';
+  } else {
+    gMic.textContent = active ? '⏹' : '🎤';
+  }
 }
 
-async function proposeJobOnLogin() {
-  if (!session || session.role !== 'worker' || !autoSpeakPage) return;
-  try {
-    const d = await api(`/api/dashboard?userId=${session.id}`);
-    const top = d.nearby && d.nearby[0];
-    let msg;
-    if (top) {
-      msg = `Namaste ${session.name}! You have a job proposal in ${top.area}: ${top.title} for ${top.pay}. Tap the mic to book or ask anything.`;
-    } else if (!d.profile || !d.profile.skill) {
-      msg = L('guideHome');
-    } else {
-      return;
-    }
-    showVoiceBanner(`<strong>KaryaSaathi:</strong> ${esc(msg)}`, 8000);
-    await speakText(msg);
-  } catch {}
+async function endKoalaCall() {
+  koalaEpoch++;
+  koalaConnecting = false;
+  const old = koalaCall;
+  koalaCall = null;
+  koalaStatus = 'idle';
+  syncVoiceUiState(false);
+  if (old) {
+    try { await old.end(); } catch {}
+  }
 }
 
 async function startLiveKoalaCall(autoTriggered) {
-  if (!session || session.role !== 'worker') return;
+  if (!session) return;
+  if (koalaConnecting || (koalaCall && koalaStatus !== 'idle' && koalaStatus !== 'ended')) return;
+  const myEpoch = ++koalaEpoch;
+  koalaConnecting = true;
+  stopSpeech();
+  stopListening();
+  await flushScreenState();
+
   if (window.HeyKoalaCall) {
     try {
-      const tokRes = await api('/api/heykoala/token', 'POST', { userId: session.id, lang });
+      const tokRes = await api('/api/heykoala/token', 'POST', { userId: session.id, role: session.role, lang });
+      if (myEpoch !== koalaEpoch || !session) { koalaConnecting = false; return; }
       if (tokRes.available && tokRes.token) {
         stopSpeech();
         stopListening();
-        endKoalaCall();
         const call = new window.HeyKoalaCall();
         koalaCall = call;
-        const gMic = $('globalMicBtn');
+        koalaStatus = 'connecting';
+        syncVoiceUiState(true);
+        showVoiceBanner('🎙️ <strong>Connecting to KaryaSaathi AI...</strong>');
         call.on('status', (st) => {
+          if (call !== koalaCall) return;
           koalaStatus = st;
-          if (gMic) {
-            const active = st !== 'idle' && st !== 'ended';
-            gMic.classList.toggle('live', active);
-            gMic.textContent = active ? '⏹' : '🎤';
-          }
+          if (st !== 'connecting') koalaConnecting = false;
+          const active = st !== 'idle' && st !== 'ended';
+          syncVoiceUiState(active);
           if (st === 'connecting') showVoiceBanner('🎙️ <strong>Connecting to KaryaSaathi AI...</strong>');
           else if (st === 'listening') showVoiceBanner(`🎙️ <strong>${esc(L('listeningNow'))}</strong>`);
           else if (st === 'thinking') showVoiceBanner('🤖 <strong>Thinking...</strong>');
           else if (st === 'ended') endKoalaCall();
         });
         call.on('transcript', (tr) => {
-          if (!tr || !tr.text) return;
+          if (call !== koalaCall || !tr || !tr.text) return;
           const who = tr.speaker === 'agent' ? 'bot' : 'me';
           showVoiceBanner(`<strong>${who === 'bot' ? 'KaryaSaathi' : esc(session.name)}:</strong> ${esc(tr.text)}`, tr.final ? 7000 : 0);
           if (tr.final && $('log')) appendBubble($('log'), who, tr.text);
         });
         call.on('error', () => {
+          if (call !== koalaCall) return;
           endKoalaCall();
           if (!autoTriggered) {
             showVoiceBanner(`🎙️ <strong>${esc(L('listeningNow'))}</strong>`);
@@ -854,16 +890,17 @@ async function startLiveKoalaCall(autoTriggered) {
       }
     } catch {}
   }
-  if (autoTriggered) {
-    proposeJobOnLogin();
-  } else {
+
+  koalaConnecting = false;
+  if (myEpoch !== koalaEpoch || !session) return;
+  if (!autoTriggered) {
     showVoiceBanner(`🎙️ <strong>${esc(L('listeningNow'))}</strong>`);
     startMicCapture(handleWorkerVoiceCommand);
   }
 }
 
 function applyUiAction(a) {
-  if (!a || !a.type) return;
+  if (!a || !a.type || !session) return;
   if (a.type === 'set_lang') {
     lang = a.lang;
     session.lang = lang;
@@ -874,21 +911,30 @@ function applyUiAction(a) {
     dark = !dark;
     applyTheme();
   } else if (a.type === 'back') {
-    if (tabHistory.length > 0) goTab(tabHistory.pop(), true, false);
-    else if (currentTab !== 'home') goTab('home', true, false);
+    if (tabHistory.length > 0) goTab(tabHistory.pop(), true);
+    else if (currentTab !== 'home') goTab('home', true);
   } else if (a.type === 'navigate') {
-    goTab(a.tab, false, false);
+    goTab(a.tab, false);
   } else if (a.type === 'filter_jobs') {
     voiceFilter = { skill: a.skill || '', area: a.area || '' };
-    if (currentTab !== 'jobs') goTab('jobs', false, false);
+    if (currentTab !== 'jobs') goTab('jobs', false);
     else workerTab('jobs', $('pane'));
+  } else if (a.type === 'filter_workers') {
+    voiceFilter = { skill: a.skill || '', area: a.area || '' };
+    if (currentTab !== 'workers') goTab('workers', false);
+    else employerTab('workers', $('pane'));
   } else if (a.type === 'call' && a.phone) {
     window.location.href = `tel:${a.phone}`;
   } else if (a.type === 'whatsapp' && a.phone) {
     window.open(waUrl(a.phone, `Namaste ${a.name}, regarding "${a.jobTitle || ''}" on KaryaSaathi`), '_blank', 'noopener,noreferrer');
   } else if (a.type === 'booked' || a.type === 'cancelled' || a.type === 'refresh') {
-    if (currentTab === 'home') refreshWorkerHome();
-    else workerTab(currentTab, $('pane'));
+    if (session.role === 'employer') {
+      employerTab(currentTab, $('pane'));
+    } else if (currentTab === 'home') {
+      refreshWorkerHome();
+    } else {
+      workerTab(currentTab, $('pane'));
+    }
   }
 }
 
@@ -897,7 +943,6 @@ async function handleWorkerVoiceCommand(rawText) {
   if (!text) return;
   showVoiceBanner(`🗣️ ${esc(text)} ...`);
 
-  // Append to Home chat log if currently visible
   const chatLog = $('log');
   if (chatLog) appendBubble(chatLog, 'me', text);
 
@@ -908,12 +953,13 @@ async function handleWorkerVoiceCommand(rawText) {
     showVoiceBanner(`<strong>KaryaSaathi:</strong> ${esc(res.reply)}`, 7000);
 
     if (res.action) applyUiAction(res.action);
-    else if (currentTab === 'home') refreshWorkerHome();
+    else if (currentTab === 'home' && session.role === 'worker') refreshWorkerHome();
 
-    if (autoSpeakPage) {
+    // Speak ONLY via single fallback TTS if no live HeyKoala LLM call is connected
+    if (!koalaCall && !koalaConnecting && autoSpeakPage) {
       const myEpoch = speechEpoch + 1;
       await speakText(res.reply);
-      if (autoListenMode && speechEpoch === myEpoch && session && session.role === 'worker' && !isListening) {
+      if (autoListenMode && speechEpoch === myEpoch && session && !isListening && !koalaCall) {
         showVoiceBanner(`🎙️ <strong>${esc(L('listeningNow'))}</strong>`);
         startMicCapture(handleWorkerVoiceCommand);
       }
@@ -949,6 +995,7 @@ function employerShell() {
           <h2 class="topbar-title" id="topTitle"></h2>
         </div>
         <div class="nav-controls">
+          <button type="button" class="emp-mic-btn" id="globalMicBtn" aria-label="${esc(L('tapMic'))}">🎤 AI</button>
           ${langButtonsHtml()}
           <button type="button" class="icon-btn" data-theme-toggle="1" aria-label="Toggle theme">◐</button>
           <button type="button" class="ghost small" id="topOut">${esc(L('signOut'))}</button>
@@ -965,13 +1012,18 @@ function employerShell() {
   $('sideOut').onclick = logout;
   $('topOut').onclick = logout;
   $('sideBrand').onclick = (e) => { e.preventDefault(); goTab('home'); };
+  $('globalMicBtn').onclick = toggleVoiceAssistant;
 
   goTab = (key, fromBack = false) => {
+    stopSpeech();
+    stopListening();
+    navSeq++;
     if (!fromBack && key !== currentTab) tabHistory.push(currentTab);
     currentTab = key;
     document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === key));
     const found = tabs.find((t) => t[0] === key);
     if ($('topTitle') && found) $('topTitle').textContent = found[1];
+    syncScreenState({ tab: key, pageTitle: found ? found[1] : key, visibleItems: [], summary: `Employer viewing ${found ? found[1] : key}` }, true);
     employerTab(key, $('pane'));
   };
 
@@ -984,6 +1036,11 @@ function employerShell() {
   document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => goTab(b.dataset.tab); });
   const valid = tabs.some((t) => t[0] === currentTab) ? currentTab : 'home';
   goTab(valid, true);
+  connectUserEvents();
+  if (greetedSessionId !== session.id) {
+    greetedSessionId = session.id;
+    startLiveKoalaCall(true);
+  }
 }
 
 const stat = (label, value) => `<div class="stat"><span>${esc(label)}</span><b>${esc(value)}</b></div>`;
@@ -1000,14 +1057,6 @@ function appendBubble(log, from, text) {
   b.className = `bubble ${from}`;
   b.textContent = text;
   wrap.appendChild(b);
-  if (from === 'bot') {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'speak-mini';
-    btn.textContent = `🔊 ${L('listen')}`;
-    btn.onclick = () => speakText(text);
-    wrap.appendChild(btn);
-  }
   log.appendChild(wrap);
   log.scrollTop = log.scrollHeight;
 }
@@ -1031,6 +1080,7 @@ function renderStepHelper(helper, step) {
 }
 
 async function refreshWorkerHome() {
+  const mySeq = navSeq;
   const top = $('top');
   const tileJobs = $('tileJobsCount');
   const tileBook = $('tileBookCount');
@@ -1038,6 +1088,7 @@ async function refreshWorkerHome() {
   if (!top) return;
   try {
     const d = await api(`/api/dashboard?userId=${session.id}`);
+    if (mySeq !== navSeq) return;
     if (d.user) {
       session = { ...session, ...d.user };
       localStorage.setItem('kaam_session', JSON.stringify(session));
@@ -1045,12 +1096,20 @@ async function refreshWorkerHome() {
     if (tileJobs) tileJobs.textContent = d.stats.nearby;
     if (tileBook) tileBook.textContent = d.stats.bookings;
     if (tileCard) tileCard.textContent = `${d.stats.complete}%`;
-    top.innerHTML = d.nearby.length ? d.nearby.slice(0, 3).map(jobCard).join('') : empty(L('noMatchJobs'));
+    const items = d.nearby.slice(0, 3);
+    top.innerHTML = d.nearby.length ? items.map(jobCard).join('') : empty(L('noMatchJobs'));
     bindJobCards(top, refreshWorkerHome);
-  } catch (err) { showError($('pane'), err); }
+    syncScreenState({
+      tab: 'home',
+      pageTitle: L('tabHome'),
+      visibleItems: items.map((j, i) => ({ index: i + 1, type: 'job', id: j.id, title: j.title, area: j.area, pay: j.pay, booked: !!j.booked })),
+      summary: `Worker Home: ${d.stats.nearby} matching jobs, ${d.stats.bookings} bookings, profile ${d.stats.complete}% complete.`,
+    });
+  } catch (err) { if (mySeq === navSeq) showError($('pane'), err); }
 }
 
 async function workerHome(pane) {
+  const mySeq = navSeq;
   pane.innerHTML = `<section class="worker-hero-card">
       <div class="row">
         <div>
@@ -1060,7 +1119,6 @@ async function workerHome(pane) {
         ${session.kycVerified ? `<span class="bio-pill">✓ ${esc(L('kycVerifiedBadge'))}</span>` : ''}
       </div>
       <div class="toggles">
-        <label class="toggle"><input type="checkbox" id="speak" ${autoSpeakPage ? 'checked' : ''}> ${esc(L('readAloud'))}</label>
         <label class="toggle"><input type="checkbox" id="autoListen" ${autoListenMode ? 'checked' : ''}> ${esc(L('autoListen'))}</label>
       </div>
       <div class="chat" id="log"></div>
@@ -1073,19 +1131,16 @@ async function workerHome(pane) {
 
     <div class="action-tiles">
       <div class="action-tile" id="tileJobs" tabindex="0" role="button">
-        <button type="button" class="tile-say" data-say-tile="${esc(L('guideJobs'))}" aria-label="Hear">🔊</button>
         <span class="t-ico">🔍</span>
         <strong>${esc(L('tabJobs'))}</strong>
         <span class="t-badge" id="tileJobsCount">0</span>
       </div>
       <div class="action-tile" id="tileBook" tabindex="0" role="button">
-        <button type="button" class="tile-say" data-say-tile="${esc(L('guideBookings'))}" aria-label="Hear">🔊</button>
         <span class="t-ico">✅</span>
         <strong>${esc(L('tabBookings'))}</strong>
         <span class="t-badge" id="tileBookCount">0</span>
       </div>
       <div class="action-tile" id="tileCard" tabindex="0" role="button">
-        <button type="button" class="tile-say" data-say-tile="${esc(L('guideProfile'))}" aria-label="Hear">🔊</button>
         <span class="t-ico">🪪</span>
         <strong>${esc(L('tabProfile'))}</strong>
         <span class="t-badge" id="tileCardPct">0%</span>
@@ -1095,17 +1150,9 @@ async function workerHome(pane) {
     <h3 style="margin:6px 0 10px;">${esc(L('topJobs'))}</h3>
     <div id="top" class="stack-list"></div>`;
 
-  $('tileJobs').onclick = (e) => { if (!e.target.closest('.tile-say')) goTab('jobs'); };
-  $('tileBook').onclick = (e) => { if (!e.target.closest('.tile-say')) goTab('bookings'); };
-  $('tileCard').onclick = (e) => { if (!e.target.closest('.tile-say')) goTab('profile'); };
-  pane.querySelectorAll('[data-say-tile]').forEach((b) => {
-    b.onclick = (e) => { e.stopPropagation(); speakText(b.dataset.sayTile); };
-  });
-  $('speak').onchange = (e) => {
-    autoSpeakPage = e.target.checked;
-    localStorage.setItem('kaam_autospeak', autoSpeakPage ? '1' : '0');
-    if (!autoSpeakPage) stopSpeech();
-  };
+  $('tileJobs').onclick = () => goTab('jobs');
+  $('tileBook').onclick = () => goTab('bookings');
+  $('tileCard').onclick = () => goTab('profile');
   $('autoListen').onchange = (e) => {
     autoListenMode = e.target.checked;
     localStorage.setItem('kaam_autolisten', autoListenMode ? '1' : '0');
@@ -1122,13 +1169,14 @@ async function workerHome(pane) {
     api(`/api/messages?userId=${session.id}`),
     api(`/api/dashboard?userId=${session.id}`),
   ]).then(([mRes, dRes]) => {
+    if (mySeq !== navSeq) return;
     const log = $('log');
     if (!log) return;
     mRes.messages.forEach((m) => appendBubble(log, m.from, m.text));
     const step = (dRes.profile && dRes.profile.skill && dRes.profile.area) ? 'done' : 'skill';
     renderStepHelper($('stepHelper'), step);
   }).catch((err) => {
-    if ($('log')) appendBubble($('log'), 'bot', err.message);
+    if (mySeq === navSeq && $('log')) appendBubble($('log'), 'bot', err.message);
   });
 
   await refreshWorkerHome();
@@ -1155,7 +1203,6 @@ function jobCard(j) {
     </div>
     <p class="muted small" style="margin:0;">${esc(L('postedBy'))} <b>${esc(j.employerName)}</b></p>
     <div class="job-actions">
-      <button type="button" class="soft-btn" data-say="${esc(`${j.title}. ${j.area}. ${j.pay} per ${j.payType || 'day'}.`)}">🔊 ${esc(L('listen'))}</button>
       ${j.booked ? `<button class="book-btn" disabled>${esc(L('bookedBtn'))}</button>` : `<button class="book-btn green-btn" data-book="${j.id}">${esc(L('bookWork'))}</button>`}
     </div>
     ${phone ? `<div class="contact-row">
@@ -1166,7 +1213,6 @@ function jobCard(j) {
 }
 
 function bindJobCards(container, onBooked) {
-  container.querySelectorAll('[data-say]').forEach((b) => { b.onclick = () => speakText(b.dataset.say); });
   container.querySelectorAll('[data-book]').forEach((b) => {
     b.onclick = async () => {
       try {
@@ -1180,6 +1226,7 @@ function bindJobCards(container, onBooked) {
 }
 
 async function jobsPane(pane) {
+  const mySeq = navSeq;
   let skill = voiceFilter.skill || '';
   const initialArea = voiceFilter.area || '';
   voiceFilter = { skill: '', area: '' };
@@ -1191,13 +1238,25 @@ async function jobsPane(pane) {
     </div>
     <div id="list" class="grid"></div>`;
   const load = async () => {
-    const list = $('list');
+    const areaVal = $('area') ? $('area').value.trim() : '';
     try {
-      const q = `area=${encodeURIComponent($('area').value.trim())}&skill=${encodeURIComponent(skill)}&userId=${session.id}`;
+      const q = `area=${encodeURIComponent(areaVal)}&skill=${encodeURIComponent(skill)}&userId=${session.id}`;
       const { jobs } = await api(`/api/jobs?${q}`);
+      if (mySeq !== navSeq) return;
+      const list = $('list');
+      if (!list) return;
       list.innerHTML = jobs.length ? jobs.map(jobCard).join('') : empty(L('noMatchJobs'));
       bindJobCards(list, load);
-    } catch (err) { list.textContent = err.message; }
+      syncScreenState({
+        tab: 'jobs',
+        pageTitle: L('tabJobs'),
+        filters: { skill, area: areaVal },
+        visibleItems: jobs.slice(0, 12).map((j, i) => ({ index: i + 1, type: 'job', id: j.id, title: j.title, skill: j.skill, area: j.area, pay: j.pay, booked: !!j.booked })),
+        summary: `Find Work: showing ${jobs.length} jobs (skill=${skill || 'all'}, area=${areaVal || 'all'}).`,
+      });
+    } catch (err) {
+      if (mySeq === navSeq && $('list')) $('list').textContent = err.message;
+    }
   };
   pane.querySelectorAll('.chip').forEach((c) => {
     c.onclick = () => {
@@ -1212,9 +1271,11 @@ async function jobsPane(pane) {
 }
 
 async function workerBookings(pane) {
+  const mySeq = navSeq;
   pane.innerHTML = `<div id="list" class="stack-list"></div>`;
   try {
     const { bookings } = await api(`/api/bookings?userId=${session.id}`);
+    if (mySeq !== navSeq) return;
     $('list').innerHTML = bookings.length ? bookings.map((b) => {
       const statusText = L('status_' + (b.status || 'booked'));
       return `<article class="card stack">
@@ -1230,7 +1291,6 @@ async function workerBookings(pane) {
               </div>
             </div>
           </div>
-          <button type="button" class="soft-btn small" data-say="${esc(`${b.job.title}. ${statusText}. ${b.employer.name}.`)}">🔊 ${esc(L('listen'))}</button>
         </div>
         <p class="muted" style="margin:0;">📍 ${esc(b.job.area)} · <b>${esc(b.job.pay)}</b>/${esc(b.job.payType || 'day')} · ${esc(L('postedBy'))} <b>${esc(b.employer.name)}</b></p>
         <div class="contact-row">
@@ -1242,7 +1302,13 @@ async function workerBookings(pane) {
       </article>`;
     }).join('') : empty(L('noBookings'));
 
-    pane.querySelectorAll('[data-say]').forEach((b) => { b.onclick = () => speakText(b.dataset.say); });
+    syncScreenState({
+      tab: 'bookings',
+      pageTitle: L('tabBookings'),
+      visibleItems: bookings.slice(0, 12).map((b, i) => ({ index: i + 1, type: 'booking', id: b.id, title: b.job.title, status: b.status, employer: b.employer.name, area: b.job.area, pay: b.job.pay })),
+      summary: `Booked tab: ${bookings.length} booking(s) (${bookings.filter((x) => x.status === 'invited').length} invited).`,
+    });
+
     pane.querySelectorAll('[data-accept-offer]').forEach((b) => {
       b.onclick = async () => {
         try {
@@ -1260,29 +1326,48 @@ async function workerBookings(pane) {
         } catch (err) { alert(err.message); }
       };
     });
-  } catch (err) { showError(pane, err); }
+  } catch (err) { if (mySeq === navSeq) showError(pane, err); }
 }
 
 async function profilePane(pane) {
+  const mySeq = navSeq;
   try {
     const { profile: p, stats, user } = await api(`/api/dashboard?userId=${session.id}`);
+    if (mySeq !== navSeq) return;
     let selSkill = p.skill || '';
     let selArea = p.area || '';
     let selExp = p.experience || '';
+    let savedMsg = '';
+
+    const calcComplete = () => {
+      let c = 0;
+      if (selSkill) c += 40;
+      if (selArea.trim()) c += 40;
+      if (selExp) c += 20;
+      return c;
+    };
+
+    const syncCardScreen = () => {
+      syncScreenState({
+        tab: 'profile',
+        pageTitle: L('tabProfile'),
+        formDraft: { skill: selSkill, area: selArea, experience: selExp, completePct: calcComplete() },
+        summary: `My Card: skill=${selSkill || 'not set'}, area=${selArea || 'not set'}, experience=${selExp || '0'} yrs.`,
+      });
+    };
 
     const renderProfile = () => {
+      if (mySeq !== navSeq) return;
+      const pct = stats ? calcComplete() : 0;
       const ratingStr = user && user.ratingCount > 0 ? `★ ${user.rating}` : '—';
       pane.innerHTML = `<div class="stats narrow-l" style="margin-bottom:14px;">
           ${stat(L('ratingStat'), ratingStr)}
           ${stat(L('completedJobs'), user ? user.completedJobs : 0)}
-          ${stat(L('profileStat'), stats.complete + '%')}
+          ${stat(L('profileStat'), pct + '%')}
         </div>
         <section class="card narrow-l stack">
-          <div class="row">
-            <p class="muted" style="margin:0;">${esc(L('profileSub'))}</p>
-            <button type="button" class="soft-btn small" id="hearProf">🔊 ${esc(L('listen'))}</button>
-          </div>
-          <div class="bar"><span style="width:${stats.complete}%"></span></div>
+          <p class="muted" style="margin:0;">${esc(L('profileSub'))}</p>
+          <div class="bar"><span style="width:${pct}%"></span></div>
 
           <div>
             <h3 style="margin-bottom:8px;">${esc(L('tapYourWork'))}</h3>
@@ -1309,32 +1394,33 @@ async function profilePane(pane) {
           </div>
 
           <button type="button" class="green-btn" id="savePicProfile">✅ ${esc(L('saveProfile'))}</button>
-          <p class="ok" id="ok"></p><p class="err" id="err"></p>
+          <p class="ok" id="ok">${esc(savedMsg)}</p><p class="err" id="err"></p>
         </section>`;
 
-      $('hearProf').onclick = () => speakText(L('guideProfile'));
       pane.querySelectorAll('[data-pskill]').forEach((b) => {
-        b.onclick = () => { selSkill = b.dataset.pskill; renderProfile(); };
+        b.onclick = () => { selSkill = b.dataset.pskill; savedMsg = ''; renderProfile(); };
       });
       pane.querySelectorAll('[data-pcity]').forEach((b) => {
-        b.onclick = () => { selArea = b.dataset.pcity; renderProfile(); };
+        b.onclick = () => { selArea = b.dataset.pcity; savedMsg = ''; renderProfile(); };
       });
-      $('pAreaInput').oninput = (e) => { selArea = e.target.value; };
+      $('pAreaInput').oninput = (e) => { selArea = e.target.value; syncCardScreen(); };
       pane.querySelectorAll('[data-pexp]').forEach((b) => {
-        b.onclick = () => { selExp = b.dataset.pexp; renderProfile(); };
+        b.onclick = () => { selExp = b.dataset.pexp; savedMsg = ''; renderProfile(); };
       });
       $('savePicProfile').onclick = async () => {
-        $('ok').textContent = '';
         $('err').textContent = '';
         try {
-          await api('/api/profile', 'PUT', { userId: session.id, skill: selSkill, area: selArea.trim(), experience: selExp });
-          $('ok').textContent = L('profileSaved');
-          speakText(L('profileSaved'));
+          const updated = await api('/api/profile', 'PUT', { userId: session.id, skill: selSkill, area: selArea.trim(), experience: selExp });
+          session.profile = updated.profile || { skill: selSkill, area: selArea.trim(), experience: selExp };
+          localStorage.setItem('kaam_session', JSON.stringify(session));
+          savedMsg = L('profileSaved');
+          renderProfile();
         } catch (err) { $('err').textContent = err.message; }
       };
+      syncCardScreen();
     };
     renderProfile();
-  } catch (err) { showError(pane, err); }
+  } catch (err) { if (mySeq === navSeq) showError(pane, err); }
 }
 
 // ---- Employer Views ----
@@ -1343,6 +1429,7 @@ function employerTab(key, pane) {
 }
 
 async function employerHome(pane) {
+  const mySeq = navSeq;
   let filter = 'all';
   pane.innerHTML = `<div class="bento-banner">
       <div>
@@ -1366,6 +1453,7 @@ async function employerHome(pane) {
 
   let allBookings = [];
   const renderList = () => {
+    if (mySeq !== navSeq) return;
     const filtered = allBookings.filter((b) => {
       const st = b.status || 'booked';
       if (filter === 'pending') return st === 'booked' || st === 'invited';
@@ -1373,10 +1461,18 @@ async function employerHome(pane) {
       if (filter === 'completed') return st === 'completed';
       return true;
     });
+    if (!$('list')) return;
     $('list').innerHTML = filtered.length
       ? filtered.map((b) => employerBookingCard(b)).join('')
       : empty(L('noEmpBookings'));
     bindEmployerBookingActions($('list'), () => employerHome(pane));
+    syncScreenState({
+      tab: 'home',
+      pageTitle: L('tabEmpHome'),
+      filters: { bookingFilter: filter },
+      visibleItems: filtered.slice(0, 12).map((b, i) => ({ index: i + 1, type: 'booking', id: b.id, workerName: b.worker.name, jobTitle: b.job.title, status: b.status || 'booked' })),
+      summary: `Employer Dashboard (filter=${filter}): showing ${filtered.length} worker booking(s).`,
+    });
   };
 
   $('empFilter').querySelectorAll('[data-ef]').forEach((c) => {
@@ -1389,12 +1485,15 @@ async function employerHome(pane) {
 
   try {
     const d = await api(`/api/dashboard?userId=${session.id}`);
-    $('stats').innerHTML = stat(L('openJobsStat'), d.stats.open)
-      + stat(L('totalJobsStat'), d.stats.total)
-      + stat(L('workersBookedStat'), d.stats.bookings);
+    if (mySeq !== navSeq) return;
+    if ($('stats')) {
+      $('stats').innerHTML = stat(L('openJobsStat'), d.stats.open)
+        + stat(L('totalJobsStat'), d.stats.total)
+        + stat(L('workersBookedStat'), d.stats.bookings);
+    }
     allBookings = d.bookings || [];
     renderList();
-  } catch (err) { showError(pane, err); }
+  } catch (err) { if (mySeq === navSeq) showError(pane, err); }
 }
 
 function employerBookingCard(b) {
@@ -1480,6 +1579,7 @@ function bindEmployerBookingActions(container, reload) {
 }
 
 async function myJobs(pane) {
+  const mySeq = navSeq;
   let jobFilter = 'all';
   pane.innerHTML = `<div class="row" style="margin-bottom:12px;">
       <div class="chips" style="margin-bottom:0;" id="jobFilter">
@@ -1494,6 +1594,7 @@ async function myJobs(pane) {
 
   let allJobs = [];
   const renderJobs = () => {
+    if (mySeq !== navSeq || !$('list')) return;
     const shown = allJobs.filter((j) => jobFilter === 'all' || j.status === jobFilter);
     $('list').innerHTML = shown.length ? shown.map((j) => `<article class="card">
       <div class="row">
@@ -1546,6 +1647,13 @@ async function myJobs(pane) {
         } catch (err) { alert(err.message); }
       };
     });
+    syncScreenState({
+      tab: 'jobs',
+      pageTitle: L('tabEmpJobs'),
+      filters: { jobFilter },
+      visibleItems: shown.slice(0, 12).map((j, i) => ({ index: i + 1, type: 'job', id: j.id, title: j.title, status: j.status, area: j.area, pay: j.pay, bookedCount: j.bookedCount, slots: j.slots })),
+      summary: `Employer My Jobs (filter=${jobFilter}): showing ${shown.length} job(s).`,
+    });
   };
 
   $('jobFilter').querySelectorAll('[data-jf]').forEach((c) => {
@@ -1558,27 +1666,34 @@ async function myJobs(pane) {
 
   try {
     const { jobs } = await api(`/api/jobs/mine?userId=${session.id}`);
+    if (mySeq !== navSeq) return;
     allJobs = jobs || [];
     renderJobs();
-  } catch (err) { showError(pane, err); }
+  } catch (err) { if (mySeq === navSeq) showError(pane, err); }
 }
 
 async function workersDirectory(pane) {
-  pane.innerHTML = `<input id="wArea" class="search" placeholder="${esc(L('areaLabel'))}">
+  const mySeq = navSeq;
+  let skill = voiceFilter.skill || '';
+  const initialArea = voiceFilter.area || '';
+  voiceFilter = { skill: '', area: '' };
+
+  pane.innerHTML = `<input id="wArea" class="search" value="${esc(initialArea)}" placeholder="${esc(L('areaLabel'))}">
     <div class="chips">
-      <button class="chip on" data-skill="">${esc(L('allSkills'))}</button>
-      ${SKILLS.slice(0, 11).map((s) => `<button class="chip" data-skill="${s}">${skillInfo(s).icon} ${esc(skillLabel(s))}</button>`).join('')}
+      <button class="chip ${skill === '' ? 'on' : ''}" data-skill="">${esc(L('allSkills'))}</button>
+      ${SKILLS.slice(0, 11).map((s) => `<button class="chip ${skill === s ? 'on' : ''}" data-skill="${s}">${skillInfo(s).icon} ${esc(skillLabel(s))}</button>`).join('')}
     </div>
     <div id="wList" class="grid"></div>`;
-  let skill = '';
   let myOpenJobs = [];
   const load = async () => {
+    const areaVal = $('wArea') ? $('wArea').value.trim() : '';
     try {
-      const q = `userId=${session.id}&skill=${encodeURIComponent(skill)}&area=${encodeURIComponent($('wArea').value.trim())}`;
+      const q = `userId=${session.id}&skill=${encodeURIComponent(skill)}&area=${encodeURIComponent(areaVal)}`;
       const [wRes, jRes] = await Promise.all([
         api(`/api/workers?${q}`),
         api(`/api/jobs/mine?userId=${session.id}`),
       ]);
+      if (mySeq !== navSeq || !$('wList')) return;
       const workers = wRes.workers || [];
       myOpenJobs = (jRes.jobs || []).filter((j) => j.status === 'open' && j.bookedCount < j.slots);
 
@@ -1600,6 +1715,14 @@ async function workersDirectory(pane) {
         <p class="ok small" id="inv-ok-${w.id}"></p>
       </article>`).join('') : empty(L('noWorkers'));
 
+      syncScreenState({
+        tab: 'workers',
+        pageTitle: L('tabEmpWorkers'),
+        filters: { skill, area: areaVal },
+        visibleItems: workers.slice(0, 12).map((w, i) => ({ index: i + 1, type: 'worker', id: w.id, name: w.name, skill: w.skill, area: w.area, rating: w.rating })),
+        summary: `Employer Workers Directory (skill=${skill || 'all'}, area=${areaVal || 'all'}): showing ${workers.length} worker(s).`,
+      });
+
       $('wList').querySelectorAll('[data-invite]').forEach((btn) => {
         btn.onclick = async () => {
           const wid = btn.dataset.invite;
@@ -1611,7 +1734,7 @@ async function workersDirectory(pane) {
           } catch (err) { alert(err.message); }
         };
       });
-    } catch (err) { showError(pane, err); }
+    } catch (err) { if (mySeq === navSeq) showError(pane, err); }
   };
   pane.querySelectorAll('.chip').forEach((c) => {
     c.onclick = () => {
@@ -1665,6 +1788,18 @@ function postPane(pane) {
       </div>
     </form></section>`;
 
+  const syncPostForm = () => {
+    const form = $('jobForm');
+    if (!form) return;
+    const f = Object.fromEntries(new FormData(form));
+    syncScreenState({
+      tab: 'post',
+      pageTitle: L('tabEmpPost'),
+      formDraft: { title: f.title || '', skill: f.skill || '', area: f.area || '', pay: f.pay || '', slots: f.slots || '1' },
+      summary: `Employer Post Job form (title="${f.title || ''}", skill="${f.skill || ''}", area="${f.area || ''}").`,
+    });
+  };
+
   pane.querySelectorAll('[data-tpl]').forEach((btn) => {
     btn.onclick = () => {
       const tp = templates[Number(btn.dataset.tpl)];
@@ -1672,8 +1807,11 @@ function postPane(pane) {
       f.title.value = tp.title;
       f.skill.value = tp.skill;
       f.pay.value = tp.pay;
+      syncPostForm();
     };
   });
+  $('jobForm').oninput = syncPostForm;
+  syncPostForm();
   $('goMyJobs').onclick = () => goTab('jobs');
 
   $('jobForm').onsubmit = async (e) => {

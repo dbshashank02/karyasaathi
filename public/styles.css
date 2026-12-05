@@ -113,6 +113,15 @@ button.small { padding: 8px 14px; min-height: 40px; font-size: 14px; border-radi
   background: var(--blue-soft); color: var(--blue);
   padding: 8px 14px; min-height: 44px; font-size: 14px; font-weight: 700; border-radius: 14px;
 }
+.emp-mic-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--volt); color: #0f172a;
+  padding: 8px 14px; min-height: 44px; font-size: 14px; font-weight: 800; border-radius: 999px;
+}
+.emp-mic-btn.live {
+  background: var(--red); color: #fff;
+  animation: ring 1.1s infinite;
+}
 
 input, select {
   font: inherit; font-size: 16px; padding: 12px 14px; border: 1px solid var(--line);

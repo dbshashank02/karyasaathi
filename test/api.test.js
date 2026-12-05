@@ -180,7 +180,8 @@ test('OTP login, multilingual voice NLU, bookings, ratings, and worker directory
   assert.equal(hook.data.stt_config.provider, 'sarvam');
   assert.equal(hook.data.llm_config.config.model, 'gemini-3.1-flash-lite');
   assert.equal(hook.data.tts_config.config.model, 'bulbul:v3');
-  assert.equal(hook.data.tools.length, 6);
+  assert.equal(hook.data.vad_config.activation_threshold, 0.65);
+  assert.equal(hook.data.tools.length, 8);
 
   const toolSecret = hook.data.tools[0].headers['x-tool-secret'];
   const unauthTool = await call('GET', `/api/heykoala/tools/status?userId=${kw.data.id}`);
@@ -249,4 +250,62 @@ test('OTP login, multilingual voice NLU, bookings, ratings, and worker directory
   const accOffer = await call('POST', `/api/bookings/${inv.data.id}/accept`, { userId: w2.data.id });
   assert.equal(accOffer.status, 200);
   assert.equal(accOffer.data.status, 'accepted');
+
+  // 15. Live screen-state sync + Employer HeyKoala webhook & tools + voice accept_offer
+  const scW = await call('POST', '/api/screen-state', {
+    userId: kw.data.id,
+    role: 'worker',
+    screen: {
+      tab: 'jobs',
+      pageTitle: 'Find Work',
+      filters: { skill: 'plumber', area: 'Bengaluru' },
+      visibleItems: [{ index: 1, type: 'job', id: kJob.data.id, title: kJob.data.title }],
+      summary: 'Worker viewing Find Work in Bengaluru.',
+    },
+  });
+  assert.equal(scW.status, 200);
+
+  const tScreenRes = await fetch(`${BASE}/api/heykoala/tools/screen?userId=${kw.data.id}`, {
+    headers: { 'x-tool-secret': toolSecret },
+  });
+  assert.equal(tScreenRes.status, 200);
+  const tScreen = await tScreenRes.json();
+  assert.equal(tScreen.screen.tab, 'jobs');
+  assert.equal(tScreen.screen.visibleItems[0].id, kJob.data.id);
+
+  const scEmp = await call('POST', '/api/screen-state', {
+    userId: e.data.id,
+    role: 'employer',
+    screen: {
+      tab: 'workers',
+      pageTitle: 'Workers',
+      visibleItems: [{ index: 1, type: 'worker', id: w3.data.id, name: w3.data.name }],
+      summary: 'Employer viewing Karthik on Workers directory.',
+    },
+  });
+  assert.equal(scEmp.status, 200);
+
+  const empHook = await call('POST', '/api/heykoala/webhook', { metadata: { userId: e.data.id, lang: 'en' } });
+  assert.equal(empHook.status, 200);
+  assert.equal(empHook.data.tools.length, 7);
+  assert.match(empHook.data.system_prompt, /Employer viewing Karthik/);
+  assert.match(empHook.data.first_message, /Asha Hotel/);
+
+  const tInvRes = await fetch(`${BASE}/api/heykoala/tools/invite`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-tool-secret': toolSecret },
+    body: JSON.stringify({ userId: e.data.id, workerId: '1', jobId: invJob.data.id }),
+  });
+  assert.equal(tInvRes.status, 200);
+  const tInv = await tInvRes.json();
+  assert.equal(tInv.booking.status, 'invited');
+
+  const tAccRes = await fetch(`${BASE}/api/heykoala/tools/accept`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-tool-secret': toolSecret },
+    body: JSON.stringify({ userId: w3.data.id }),
+  });
+  assert.equal(tAccRes.status, 200);
+  const tAcc = await tAccRes.json();
+  assert.equal(tAcc.booking.status, 'accepted');
 });
