@@ -1,0 +1,283 @@
+{
+  "users": [
+    {
+      "id": "6a163534-9e20-44b5-8418-345a902b0bf0",
+      "role": "worker",
+      "name": "Ravi",
+      "phone": "9111000011",
+      "lang": "en",
+      "ratingSum": 14,
+      "ratingCount": 3,
+      "completedJobs": 3,
+      "createdAt": "2026-12-05T12:27:52.406Z",
+      "chatStep": "skill",
+      "profile": {
+        "skill": "",
+        "area": "",
+        "experience": ""
+      },
+      "lastJobs": [],
+      "messages": [
+        {
+          "from": "bot",
+          "text": "Hello Ravi! Welcome to KaryaSaathi. Tap the mic and tell me what work you do. For example: electrician, plumber, driver, or cook.",
+          "at": "2026-12-05T12:27:52.406Z"
+        }
+      ]
+    },
+    {
+      "id": "w-suresh-01",
+      "role": "worker",
+      "name": "Suresh Patil",
+      "phone": "9822001122",
+      "lang": "mr",
+      "ratingSum": 19,
+      "ratingCount": 4,
+      "completedJobs": 4,
+      "createdAt": "2026-12-05T10:00:00.000Z",
+      "chatStep": "done",
+      "profile": {
+        "skill": "electrician",
+        "area": "Pune Camp",
+        "experience": "6"
+      },
+      "lastJobs": [],
+      "messages": [
+        {
+          "from": "bot",
+          "text": "नमस्कार Suresh Patil! तुमची प्रोफाइल जतन झाली आहे.",
+          "at": "2026-12-05T10:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "id": "w-meena-02",
+      "role": "worker",
+      "name": "Meena Devi",
+      "phone": "9840002233",
+      "lang": "ta",
+      "ratingSum": 10,
+      "ratingCount": 2,
+      "completedJobs": 2,
+      "createdAt": "2026-12-05T10:05:00.000Z",
+      "chatStep": "done",
+      "profile": {
+        "skill": "cook",
+        "area": "Adyar Chennai",
+        "experience": "5"
+      },
+      "lastJobs": [],
+      "messages": [
+        {
+          "from": "bot",
+          "text": "வணக்கம் Meena Devi! உங்கள் சுயவிவரம் தயாராக உள்ளது.",
+          "at": "2026-12-05T10:05:00.000Z"
+        }
+      ]
+    },
+    {
+      "id": "e-asha-01",
+      "role": "employer",
+      "name": "Asha Hotel",
+      "phone": "9000000001",
+      "lang": "en",
+      "ratingSum": 0,
+      "ratingCount": 0,
+      "completedJobs": 0,
+      "createdAt": "2026-12-05T09:00:00.000Z"
+    },
+    {
+      "id": "e-patel-02",
+      "role": "employer",
+      "name": "Patel Home Services",
+      "phone": "9000000002",
+      "lang": "hi",
+      "ratingSum": 0,
+      "ratingCount": 0,
+      "completedJobs": 0,
+      "createdAt": "2026-12-05T09:10:00.000Z"
+    },
+    {
+      "id": "e-metro-03",
+      "role": "employer",
+      "name": "Metro Bakery & Cafe",
+      "phone": "9000000003",
+      "lang": "ta",
+      "ratingSum": 0,
+      "ratingCount": 0,
+      "completedJobs": 0,
+      "createdAt": "2026-12-05T09:15:00.000Z"
+    },
+    {
+      "id": "0d934ac7-93f1-4ebd-aeaf-ca04fbf80897",
+      "role": "worker",
+      "name": "shashank",
+      "phone": "9606712686",
+      "lang": "en",
+      "ratingSum": 0,
+      "ratingCount": 0,
+      "completedJobs": 0,
+      "createdAt": "2026-12-05T12:47:00.104Z",
+      "chatStep": "done",
+      "profile": {
+        "skill": "ಓಕೆ ನಾನು ಮಾತನಾಡುವುದು ಕೇಳಿಸ್ತಾ ಇದೆಯಾ",
+        "area": "can you hear me",
+        "experience": "0"
+      },
+      "lastJobs": [],
+      "messages": [
+        {
+          "from": "bot",
+          "text": "Hello shashank! Tap the mic and tell me what work you do. For example: electrician, plumber, driver, or cook.",
+          "at": "2026-12-05T12:47:00.104Z"
+        },
+        {
+          "from": "me",
+          "text": "ಓಕೆ ನಾನು ಮಾತನಾಡುವುದು ಕೇಳಿಸ್ತಾ ಇದೆಯಾ",
+          "at": "2026-12-05T16:55:12.301Z"
+        },
+        {
+          "from": "bot",
+          "text": "ಸರಿ: ಓಕೆ ನಾನು ಮಾತನಾಡುವುದು ಕೇಳಿಸ್ತಾ ಇದೆಯಾ. ನೀವು ಯಾವ ಊರು ಅಥವಾ ಏರಿಯಾದಲ್ಲಿ ಕೆಲಸ ಮಾಡುತ್ತೀರಿ?",
+          "at": "2026-12-05T16:55:12.303Z"
+        },
+        {
+          "from": "me",
+          "text": "can you hear me",
+          "at": "2026-12-05T17:21:23.873Z"
+        },
+        {
+          "from": "bot",
+          "text": "How many years of experience do you have? Say a number like 3.",
+          "at": "2026-12-05T17:21:23.874Z"
+        },
+        {
+          "from": "me",
+          "text": "can you hear me",
+          "at": "2026-12-05T17:21:39.029Z"
+        },
+        {
+          "from": "bot",
+          "text": "Profile saved: ಓಕೆ ನಾನು ಮಾತನಾಡುವುದು ಕೇಳಿಸ್ತಾ ಇದೆಯಾ in can you hear me, 0 years experience.\n\nNo open jobs match your profile right now. Try \"jobs\" again soon or open Find Work.",
+          "at": "2026-12-05T17:21:39.030Z"
+        }
+      ],
+      "kycVerified": true,
+      "kycMethod": "voice"
+    },
+    {
+      "id": "9f79d1b0-5eb0-40b8-bc09-fb59e5165e07",
+      "role": "worker",
+      "name": "Shashank",
+      "phone": "9606712676",
+      "lang": "kn",
+      "kycVerified": true,
+      "kycMethod": "manual",
+      "ratingSum": 0,
+      "ratingCount": 0,
+      "completedJobs": 0,
+      "createdAt": "2026-12-05T16:26:16.756Z",
+      "chatStep": "skill",
+      "profile": {
+        "skill": "",
+        "area": "",
+        "experience": ""
+      },
+      "lastJobs": [],
+      "messages": [
+        {
+          "from": "bot",
+          "text": "Hello Shashank! Tap the mic and tell me what work you do. For example: electrician, plumber, driver, or cook.",
+          "at": "2026-12-05T16:26:16.756Z"
+        }
+      ]
+    }
+  ],
+  "jobs": [
+    {
+      "id": "job-101",
+      "employerId": "e-asha-01",
+      "title": "Fix 3 ceiling fans & switchboard",
+      "skill": "electrician",
+      "area": "Pune Camp",
+      "pay": "Rs 700",
+      "payType": "day",
+      "shift": "9 AM - 5 PM",
+      "date": "Tomorrow",
+      "slots": 2,
+      "status": "open",
+      "createdAt": "2026-12-05T09:30:00.000Z"
+    },
+    {
+      "id": "job-102",
+      "employerId": "e-asha-01",
+      "title": "Kitchen water pipe & sink repair",
+      "skill": "plumber",
+      "area": "Pune Kothrud",
+      "pay": "Rs 650",
+      "payType": "day",
+      "shift": "10 AM - 4 PM",
+      "date": "Today",
+      "slots": 1,
+      "status": "open",
+      "createdAt": "2026-12-05T09:40:00.000Z"
+    },
+    {
+      "id": "job-103",
+      "employerId": "e-patel-02",
+      "title": "2BHK flat interior wall painting",
+      "skill": "painter",
+      "area": "Andheri West, Mumbai",
+      "pay": "Rs 850",
+      "payType": "day",
+      "shift": "9 AM - 6 PM",
+      "date": "7 Dec",
+      "slots": 3,
+      "status": "open",
+      "createdAt": "2026-12-05T09:50:00.000Z"
+    },
+    {
+      "id": "job-104",
+      "employerId": "e-patel-02",
+      "title": "Local grocery delivery van driver",
+      "skill": "driver",
+      "area": "Pune Wakad",
+      "pay": "Rs 900",
+      "payType": "day",
+      "shift": "8 AM - 5 PM",
+      "date": "Immediate",
+      "slots": 1,
+      "status": "open",
+      "createdAt": "2026-12-05T10:10:00.000Z"
+    },
+    {
+      "id": "job-105",
+      "employerId": "e-metro-03",
+      "title": "Morning breakfast cook helper",
+      "skill": "cook",
+      "area": "Adyar, Chennai",
+      "pay": "Rs 600",
+      "payType": "day",
+      "shift": "6 AM - 1 PM",
+      "date": "Tomorrow",
+      "slots": 2,
+      "status": "open",
+      "createdAt": "2026-12-05T10:20:00.000Z"
+    },
+    {
+      "id": "job-106",
+      "employerId": "e-asha-01",
+      "title": "Shop wooden door & lock fitting",
+      "skill": "carpenter",
+      "area": "Pune Shivajinagar",
+      "pay": "Rs 800",
+      "payType": "fixed",
+      "shift": "Afternoon",
+      "date": "8 Dec",
+      "slots": 1,
+      "status": "open",
+      "createdAt": "2026-12-05T10:30:00.000Z"
+    }
+  ],
+  "bookings": []
+}

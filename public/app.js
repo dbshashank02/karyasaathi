@@ -1,0 +1,1496 @@
+'use strict';
+const app = document.getElementById('app');
+const topNav = document.querySelector('header.nav');
+const navRight = document.getElementById('navright');
+const bottomNav = document.getElementById('bottomNav');
+const voiceBanner = document.getElementById('voiceBanner');
+const $ = (id) => document.getElementById(id);
+
+let session = JSON.parse(localStorage.getItem('kaam_session') || 'null');
+let lang = localStorage.getItem('kaam_lang') || (session && session.lang) || 'en';
+let dark = localStorage.getItem('kaam_dark') === '1';
+let autoSpeakPage = localStorage.getItem('kaam_autospeak') !== '0';
+let autoListenMode = localStorage.getItem('kaam_autolisten') === '1';
+let currentTab = 'home';
+let tabHistory = [];
+let preLoginStack = ['home'];
+
+// Strict single-voice & single-mic concurrency guards (prevents overlapping voices!)
+let speechEpoch = 0;
+let ttsAbort = null;
+let activeAudio = null;
+let activeObjectUrl = null;
+let activeRec = null;
+let recEpoch = 0;
+let isListening = false;
+let voiceFilter = { skill: '', area: '' };
+let eventSource = null;
+let koalaCall = null;
+let koalaStatus = 'idle';
+let greetedSessionId = null;
+
+const SKILLS = Object.keys(window.KS_I18N.skills);
+const CITIES = window.KS_I18N.cities;
+const LANG_BCP47 = { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN', ta: 'ta-IN', kn: 'kn-IN' };
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const L = (k, vars) => {
+  let str = (window.KS_I18N.strings[lang] || window.KS_I18N.strings.en)[k] || window.KS_I18N.strings.en[k] || k;
+  if (vars) for (const [vk, vv] of Object.entries(vars)) str = str.replace(`{${vk}}`, vv);
+  return str;
+};
+const skillInfo = (s) => window.KS_I18N.skills[s] || { icon: '🛠️', en: s, hi: s, mr: s, ta: s, kn: s };
+const skillLabel = (s) => { const i = skillInfo(s); return i[lang] || i.en || s; };
+const skillOptions = (sel = '') => SKILLS.map((s) => `<option value="${s}" ${s === sel ? 'selected' : ''}>${skillInfo(s).icon} ${esc(skillLabel(s))}</option>`).join('');
+const empty = (text) => `<p class="empty">${esc(text)}</p>`;
+const showError = (pane, err) => pane.insertAdjacentHTML('beforeend', `<p class="err">${esc(err.message)}</p>`);
+
+const waUrl = (phone, msg) => {
+  const digits = String(phone || '').replace(/\D/g, '');
+  const full = digits.length === 10 ? `91${digits}` : digits;
+  return `https://wa.me/${full}?text=${encodeURIComponent(msg || 'Namaste, I saw your job on KaryaSaathi')}`;
+};
+
+const ICONS = {
+  home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
+  jobs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>',
+  bookings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
+  profile: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>',
+  workers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  post: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>',
+};
+
+const LOGO_SVG = `<svg class="brand-logo" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+  <rect width="32" height="32" rx="10" fill="url(#ksg2)"/>
+  <path d="M9 21c0-4 3-7 7-7s7 3 7 7" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="16" cy="10.5" r="2.8" fill="#0f172a"/>
+  <defs><linearGradient id="ksg2" x1="0" y1="0" x2="32" y2="32"><stop stop-color="#84cc16"/><stop offset="1" stop-color="#22c55e"/></linearGradient></defs>
+</svg>`;
+
+async function api(url, method = 'GET', body) {
+  const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Something went wrong. Please try again.');
+  return data;
+}
+
+function stopSpeech() {
+  speechEpoch++;
+  if (ttsAbort) { try { ttsAbort.abort(); } catch {} ttsAbort = null; }
+  if (activeAudio) {
+    activeAudio.onended = null;
+    activeAudio.onerror = null;
+    try { activeAudio.pause(); activeAudio.src = ''; } catch {}
+    activeAudio = null;
+  }
+  if (activeObjectUrl) {
+    try { URL.revokeObjectURL(activeObjectUrl); } catch {}
+    activeObjectUrl = null;
+  }
+  if ('speechSynthesis' in window) {
+    try { speechSynthesis.cancel(); } catch {}
+  }
+}
+
+function stopListening() {
+  recEpoch++;
+  isListening = false;
+  if (activeRec) {
+    activeRec.onresult = null;
+    activeRec.onerror = null;
+    activeRec.onend = null;
+    try { activeRec.abort(); } catch {}
+    activeRec = null;
+  }
+  syncMicButtons();
+}
+
+function syncMicButtons() {
+  const gMic = $('globalMicBtn');
+  if (gMic) {
+    gMic.classList.toggle('live', isListening);
+    gMic.textContent = isListening ? '⏹' : '🎤';
+  }
+  const kMic = $('kycMic');
+  if (kMic) {
+    kMic.classList.toggle('live', isListening);
+    kMic.textContent = isListening ? '⏹' : '🎤';
+  }
+  const kSt = $('kycMicState');
+  if (kSt) kSt.textContent = isListening ? L('listeningNow') : L('tapMic');
+}
+
+function browserSpeak(text, myEpoch) {
+  if (myEpoch !== speechEpoch || !('speechSynthesis' in window)) return Promise.resolve();
+  return new Promise((resolve) => {
+    try { speechSynthesis.cancel(); } catch {}
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = LANG_BCP47[lang] || 'en-IN';
+    let settled = false;
+    const done = () => { if (!settled) { settled = true; resolve(); } };
+    const guard = setTimeout(done, 15000);
+    u.onend = () => { clearTimeout(guard); done(); };
+    u.onerror = () => { clearTimeout(guard); done(); };
+    if (myEpoch !== speechEpoch) { clearTimeout(guard); return done(); }
+    speechSynthesis.speak(u);
+  });
+}
+
+async function speakText(text) {
+  const cleanText = String(text || '').trim().slice(0, 450);
+  if (!cleanText) return;
+  stopSpeech();
+  const myEpoch = speechEpoch;
+  const endpoint = session && session.id ? '/api/tts' : '/api/auth/tts';
+  const payload = session && session.id ? { userId: session.id, text: cleanText, lang } : { text: cleanText, lang };
+  const ctrl = new AbortController();
+  ttsAbort = ctrl;
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+    if (myEpoch !== speechEpoch) return;
+    if (res.ok) {
+      const blob = await res.blob();
+      if (myEpoch !== speechEpoch) return;
+      const url = URL.createObjectURL(blob);
+      activeObjectUrl = url;
+      const audio = new Audio(url);
+      activeAudio = audio;
+      return await new Promise((resolve) => {
+        let settled = false;
+        const cleanup = () => {
+          if (settled) return;
+          settled = true;
+          if (activeAudio === audio) activeAudio = null;
+          if (activeObjectUrl === url) { URL.revokeObjectURL(url); activeObjectUrl = null; }
+          resolve();
+        };
+        audio.onended = cleanup;
+        audio.onerror = () => {
+          cleanup();
+          if (myEpoch === speechEpoch) browserSpeak(cleanText, myEpoch).then(resolve);
+        };
+        audio.play().catch(() => {
+          cleanup();
+          if (myEpoch === speechEpoch) browserSpeak(cleanText, myEpoch).then(resolve);
+        });
+      });
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+  } finally {
+    if (ttsAbort === ctrl) ttsAbort = null;
+  }
+
+  if (myEpoch === speechEpoch) {
+    await browserSpeak(cleanText, myEpoch);
+  }
+}
+
+function showVoiceBanner(html, autoHideMs = 0) {
+  if (!voiceBanner) return;
+  voiceBanner.innerHTML = `<div style="flex:1;min-width:0;">${html}</div><button type="button" class="vb-close" id="vbClose">✕</button>`;
+  voiceBanner.classList.remove('hidden');
+  $('vbClose').onclick = () => voiceBanner.classList.add('hidden');
+  if (autoHideMs > 0) {
+    setTimeout(() => {
+      if (!isListening && voiceBanner) voiceBanner.classList.add('hidden');
+    }, autoHideMs);
+  }
+}
+
+function startMicCapture(onResult) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    showVoiceBanner('🎙️ Voice mic requires Chrome or Edge. Use the tap cards or type below.', 4500);
+    return false;
+  }
+  stopSpeech();
+  stopListening();
+  const myRecEpoch = recEpoch;
+  const rec = new SR();
+  rec.lang = LANG_BCP47[lang] || 'en-IN';
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  activeRec = rec;
+  isListening = true;
+  syncMicButtons();
+
+  rec.onresult = (e) => {
+    if (myRecEpoch !== recEpoch) return;
+    const transcript = (e.results && e.results[0] && e.results[0][0] && e.results[0][0].transcript) || '';
+    stopListening();
+    if (transcript) onResult(transcript);
+  };
+  rec.onerror = () => {
+    if (myRecEpoch !== recEpoch) return;
+    stopListening();
+    showVoiceBanner(`🎙️ ${esc(L('tapMic'))}`, 2500);
+  };
+  rec.onend = () => {
+    if (myRecEpoch !== recEpoch) return;
+    isListening = false;
+    activeRec = null;
+    syncMicButtons();
+  };
+  try {
+    rec.start();
+    return true;
+  } catch {
+    stopListening();
+    return false;
+  }
+}
+
+function applyTheme() {
+  document.body.classList.toggle('dark', dark);
+  localStorage.setItem('kaam_dark', dark ? '1' : '0');
+}
+
+function langButtonsHtml() {
+  return `<div class="lang-switch" role="group" aria-label="Language">
+    ${window.KS_I18N.languages.map((lg) =>
+      `<button type="button" data-lang="${lg.code}" class="${lang === lg.code ? 'on' : ''}">${lg.badge}</button>`
+    ).join('')}
+  </div>`;
+}
+
+async function setLanguage(nextLang, speakWelcome = false) {
+  lang = nextLang;
+  localStorage.setItem('kaam_lang', lang);
+  if (session) {
+    session.lang = lang;
+    localStorage.setItem('kaam_session', JSON.stringify(session));
+    api('/api/user/lang', 'PUT', { userId: session.id, lang }).catch(() => {});
+  }
+  show();
+  if (speakWelcome) await speakText(L('introSpeech'));
+}
+
+function wireLangAndTheme(root = document) {
+  root.querySelectorAll('[data-lang]').forEach((b) => {
+    b.onclick = () => setLanguage(b.dataset.lang, false);
+  });
+  root.querySelectorAll('[data-theme-toggle]').forEach((b) => {
+    b.onclick = () => { dark = !dark; applyTheme(); };
+  });
+}
+
+$('themeBtn').setAttribute('data-theme-toggle', '1');
+$('brandLink').onclick = (e) => {
+  e.preventDefault();
+  stopSpeech();
+  stopListening();
+  if (session) { currentTab = 'home'; tabHistory = []; }
+  else preLoginStack = ['home'];
+  show();
+};
+
+function logout() {
+  stopSpeech();
+  stopListening();
+  endKoalaCall();
+  if (eventSource) { try { eventSource.close(); } catch {} eventSource = null; }
+  greetedSessionId = null;
+  if (voiceBanner) voiceBanner.classList.add('hidden');
+  session = null;
+  currentTab = 'home';
+  tabHistory = [];
+  preLoginStack = ['home'];
+  localStorage.removeItem('kaam_session');
+  show();
+}
+
+function pushPreLogin(view) {
+  stopSpeech();
+  stopListening();
+  preLoginStack.push(view);
+  show();
+}
+
+function popPreLogin() {
+  stopSpeech();
+  stopListening();
+  if (preLoginStack.length > 1) preLoginStack.pop();
+  else preLoginStack = ['home'];
+  show();
+}
+
+function show() {
+  applyTheme();
+  document.body.classList.toggle('worker-mode', !!(session && session.role === 'worker'));
+  document.body.classList.toggle('employer-mode', !!(session && session.role === 'employer'));
+
+  if (!session) {
+    topNav.classList.remove('hidden');
+    app.classList.remove('shell-mode', 'worker-mobile-shell');
+    bottomNav.classList.add('hidden');
+    if (voiceBanner) voiceBanner.classList.add('hidden');
+    navRight.innerHTML = '';
+    wireLangAndTheme(topNav);
+
+    const view = preLoginStack[preLoginStack.length - 1] || 'home';
+    if (view === 'workerChoice') return workerAuthChoiceView();
+    if (view === 'voiceKyc') return workerVoiceKycView();
+    if (view === 'manualWorker') return manualLoginView('worker');
+    if (view === 'manualEmployer') return manualLoginView('employer');
+    return home();
+  }
+
+  topNav.classList.add('hidden');
+  if (session.role === 'worker') {
+    app.classList.remove('shell-mode');
+    app.classList.add('worker-mobile-shell');
+    workerShell();
+  } else {
+    app.classList.remove('worker-mobile-shell');
+    app.classList.add('shell-mode');
+    employerShell();
+  }
+}
+
+// ---- Pre-Login Views ----
+function home() {
+  app.innerHTML = `<section class="lang-picker">
+      <h2>🗣️ ${esc(L('pickLangTitle'))}</h2>
+      <div class="lang-cards">
+        ${window.KS_I18N.languages.map((lg) => `
+          <button type="button" class="lang-card ${lang === lg.code ? 'on' : ''}" data-pick-lang="${lg.code}">
+            <strong>${esc(lg.native)}</strong>
+            <span>${esc(lg.sub)}</span>
+          </button>
+        `).join('')}
+      </div>
+    </section>
+    <section class="hero">
+      <div class="hero-badge">🎙️ ${esc(L('heroBadge'))}</div>
+      <h1>${esc(L('heroTitle'))}</h1>
+      <p class="hero-sub">${esc(L('heroSub'))}</p>
+      <div class="role-grid">
+        <div class="role-card featured" data-role="worker" tabindex="0" role="button">
+          <span class="rec-badge">🎙️ Voice AI</span>
+          <span class="role-icon">👷</span>
+          <h2>${esc(L('workerCardTitle'))}</h2>
+          <p>${esc(L('workerCardSub'))}</p>
+        </div>
+        <div class="role-card" data-role="employer" tabindex="0" role="button">
+          <span class="role-icon">🏢</span>
+          <h2>${esc(L('employerCardTitle'))}</h2>
+          <p>${esc(L('employerCardSub'))}</p>
+        </div>
+      </div>
+      <button type="button" class="soft-btn" id="listenIntro">🔊 ${esc(L('listenIntro'))}</button>
+      <div class="demo-bar">
+        <span class="muted small">${esc(L('quickDemo'))}</span>
+        <button type="button" class="ghost small" id="demoW">👷 ${esc(L('demoWorker'))}</button>
+        <button type="button" class="ghost small" id="demoE">🏢 ${esc(L('demoEmployer'))}</button>
+      </div>
+    </section>`;
+
+  app.querySelectorAll('[data-pick-lang]').forEach((b) => {
+    b.onclick = () => setLanguage(b.dataset.pickLang, true);
+  });
+  app.querySelector('[data-role="worker"]').onclick = () => pushPreLogin('workerChoice');
+  app.querySelector('[data-role="employer"]').onclick = () => pushPreLogin('manualEmployer');
+  $('listenIntro').onclick = () => speakText(L('introSpeech'));
+  $('demoW').onclick = () => quickLogin('worker', 'Ravi', '9111000011');
+  $('demoE').onclick = () => quickLogin('employer', 'Asha Hotel', '9000000001');
+}
+
+function workerAuthChoiceView() {
+  app.innerHTML = `<section class="card narrow" style="max-width:680px;">
+    <div class="row" style="margin-bottom:14px;">
+      <button type="button" class="back-btn" id="backBtn">← ${esc(L('back'))}</button>
+      <button type="button" class="hear-page-btn" id="hearChoice">🔊 ${esc(L('listen'))}</button>
+    </div>
+    <h1 style="font-size:25px; margin-bottom:6px;">${esc(L('chooseLoginMethod'))}</h1>
+    <p class="muted" style="margin:0 0 18px;">${esc(L('chooseLoginSub'))}</p>
+    <div class="role-grid" style="margin-bottom:0;">
+      <div class="role-card featured" id="optVoice" tabindex="0" role="button">
+        <span class="rec-badge">${esc(L('recommended'))}</span>
+        <span class="role-icon">🎙️</span>
+        <h2>${esc(L('voiceLoginTitle'))}</h2>
+        <p>${esc(L('voiceLoginSub'))}</p>
+      </div>
+      <div class="role-card" id="optManual" tabindex="0" role="button">
+        <span class="role-icon">⌨️</span>
+        <h2>${esc(L('manualLoginTitle'))}</h2>
+        <p>${esc(L('manualLoginSub'))}</p>
+      </div>
+    </div>
+  </section>`;
+
+  $('backBtn').onclick = popPreLogin;
+  $('hearChoice').onclick = () => speakText(`${L('chooseLoginMethod')}. ${L('voiceLoginTitle')}. ${L('manualLoginTitle')}.`);
+  $('optVoice').onclick = () => pushPreLogin('voiceKyc');
+  $('optManual').onclick = () => pushPreLogin('manualWorker');
+}
+
+function parseSpokenDigits(raw) {
+  const wordMap = {
+    zero: '0', oh: '0', o: '0', shunya: '0', 'शून्य': '0', 'ಸೊನ್ನೆ': '0',
+    one: '1', ek: '1', 'एक': '1', 'ಒಂದು': '1', 'ஒன்று': '1',
+    two: '2', do: '2', 'दो': '2', 'दोन': '2', 'ಎರಡು': '2', 'இரண்டு': '2',
+    three: '3', teen: '3', 'तीन': '3', 'ಮೂರು': '3', 'மூன்று': '3',
+    four: '4', char: '4', 'चार': '4', 'ನಾಲ್ಕು': '4', 'நான்கு': '4',
+    five: '5', paanch: '5', panch: '5', 'पांच': '5', 'पाच': '5', 'ಐದು': '5', 'ஐந்து': '5',
+    six: '6', chhah: '6', che: '6', 'छह': '6', 'सहा': '6', 'ಆರು': '6', 'ஆறு': '6',
+    seven: '7', saat: '7', 'सात': '7', 'ಏಳು': '7', 'ஏழு': '7',
+    eight: '8', aath: '8', 'आठ': '8', 'ಎಂಟು': '8', 'எட்டு': '8',
+    nine: '9', nau: '9', 'नौ': '9', 'नऊ': '9', 'ಒಂಬತ್ತು': '9', 'ஒன்பது': '9',
+  };
+  let out = '';
+  for (const tok of String(raw || '').toLowerCase().split(/[\s,.-]+/)) {
+    if (wordMap[tok]) out += wordMap[tok];
+    else out += tok.replace(/\D/g, '');
+  }
+  return out;
+}
+
+function cleanSpokenName(raw) {
+  return String(raw || '')
+    .replace(/^(my name is|i am|this is|mera naam|naam|माझे नाव|என் பெயர்|ನನ್ನ ಹೆಸರು)\s+/i, '')
+    .replace(/\s+(hai|हूँ|आहे|ಆಗಿದೆ)$/i, '')
+    .trim()
+    .slice(0, 60);
+}
+
+function workerVoiceKycView() {
+  let step = 'name';
+  let kycName = '';
+  let kycPhone = '';
+  let demoOtp = '';
+  let promptMsg = L('kycAskName');
+
+  const render = () => {
+    app.innerHTML = `<section class="card narrow" style="max-width:600px;">
+      <div class="row" style="margin-bottom:14px;">
+        <button type="button" class="back-btn" id="backBtn">← ${esc(L('back'))}</button>
+        <span class="pill">🎙️ ${esc(L('kycTitle'))}</span>
+      </div>
+      <div class="kyc-steps">
+        <div class="kyc-step ${step === 'name' ? 'active' : 'done'}">${esc(L('kycStepName'))}</div>
+        <div class="kyc-step ${step === 'phone' ? 'active' : (step === 'otp' ? 'done' : '')}">${esc(L('kycStepPhone'))}</div>
+        <div class="kyc-step ${step === 'otp' ? 'active' : ''}">${esc(L('kycStepOtp'))}</div>
+      </div>
+      <div class="kyc-prompt-box">
+        <p class="kyc-prompt-text" id="kycPrompt">${esc(promptMsg)}</p>
+        ${demoOtp ? `<div class="otp-banner" style="color:#0f172a;">
+          <span>${esc(L('demoOtpNotice'))} <b>${esc(demoOtp)}</b></span>
+          <button type="button" class="ghost small" id="fillVoiceOtp">${esc(L('tapFillOtp'))}</button>
+        </div>` : ''}
+        <div class="kyc-controls">
+          <button type="button" id="kycMic" class="mic-big" aria-label="Speak">🎤</button>
+          <div style="flex:1; min-width:140px;">
+            <strong id="kycMicState">${esc(L('tapMic'))}</strong>
+            <div class="small" style="color:#cbd5e1;">${esc(L('kycSub'))}</div>
+          </div>
+          <button type="button" class="ghost small" id="kycReplay" style="background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.2);">🔊 ${esc(L('kycReplay'))}</button>
+        </div>
+      </div>
+      <form id="kycFallback" class="chatbar" style="margin-top:14px;">
+        <input id="kycInput" placeholder="${esc(L('kycFallbackPlaceholder'))}" autocomplete="off">
+        <button class="volt-btn">${esc(L('send'))}</button>
+      </form>
+      <p class="err" id="kycErr"></p>
+    </section>`;
+
+    $('backBtn').onclick = popPreLogin;
+    $('kycReplay').onclick = () => speakText(promptMsg);
+    if ($('fillVoiceOtp')) $('fillVoiceOtp').onclick = () => handleAnswer(demoOtp);
+    $('kycFallback').onsubmit = (e) => {
+      e.preventDefault();
+      const val = $('kycInput').value.trim();
+      if (val) handleAnswer(val);
+    };
+    $('kycMic').onclick = () => {
+      if (isListening) stopListening();
+      else startMicCapture(handleAnswer);
+    };
+    syncMicButtons();
+  };
+
+  const askAndListen = async (msg) => {
+    const myEpochBefore = speechEpoch + 1;
+    promptMsg = msg;
+    render();
+    await speakText(msg);
+    if (speechEpoch === myEpochBefore && preLoginStack[preLoginStack.length - 1] === 'voiceKyc' && !session) {
+      startMicCapture(handleAnswer);
+    }
+  };
+
+  async function handleAnswer(raw) {
+    const errEl = $('kycErr');
+    if (errEl) errEl.textContent = '';
+
+    if (step === 'name') {
+      const name = cleanSpokenName(raw);
+      if (!name) return askAndListen(L('kycAskName'));
+      kycName = name;
+      step = 'phone';
+      return askAndListen(L('kycAskPhone', { name: kycName }));
+    }
+
+    if (step === 'phone') {
+      const digits = parseSpokenDigits(raw);
+      if (digits.length < 7) return askAndListen(L('kycBadPhone'));
+      kycPhone = digits;
+      try {
+        const res = await api('/api/auth/request-otp', 'POST', { role: 'worker', name: kycName, phone: kycPhone, lang });
+        demoOtp = res.demoOtp;
+        step = 'otp';
+        return askAndListen(L('kycAskOtp', { otp: demoOtp.split('').join(' ') }));
+      } catch (err) {
+        if ($('kycErr')) $('kycErr').textContent = err.message;
+      }
+      return;
+    }
+
+    if (step === 'otp') {
+      const otp = parseSpokenDigits(raw).slice(0, 4);
+      if (otp.length !== 4) return askAndListen(L('kycBadOtp'));
+      try {
+        session = await api('/api/auth/verify-otp', 'POST', {
+          role: 'worker', name: kycName, phone: kycPhone, otp, lang, method: 'voice',
+        });
+        localStorage.setItem('kaam_session', JSON.stringify(session));
+        currentTab = 'home';
+        tabHistory = [];
+        show();
+        speakText(L('kycVerified', { name: session.name }));
+      } catch {
+        return askAndListen(L('kycBadOtp'));
+      }
+    }
+  }
+
+  askAndListen(promptMsg);
+}
+
+async function quickLogin(role, name, phone) {
+  try {
+    session = await api('/api/login', 'POST', { role, name, phone, lang });
+    localStorage.setItem('kaam_session', JSON.stringify(session));
+    currentTab = 'home';
+    tabHistory = [];
+    show();
+  } catch (err) { alert(err.message); }
+}
+
+function manualLoginView(role) {
+  let step = 'phone';
+  let formName = '';
+  let formPhone = '';
+  let demoOtp = '';
+
+  const renderLogin = () => {
+    app.innerHTML = `<section class="card narrow">
+      <div class="row" style="margin-bottom:14px;">
+        <button type="button" class="back-btn" id="backHome">← ${esc(L('back'))}</button>
+        <h2 style="margin:0; font-size:19px;">${role === 'worker' ? '👷 ' + esc(L('workerSignIn')) : '🏢 ' + esc(L('employerSignIn'))}</h2>
+      </div>
+      ${step === 'phone' ? `
+        <form id="otpReqForm" class="stack">
+          <label>${esc(L('yourName'))}<input name="name" value="${esc(formName)}" required autocomplete="name"></label>
+          <label>${esc(L('mobileNum'))}<input name="phone" value="${esc(formPhone)}" inputmode="tel" required autocomplete="tel" placeholder="9876543210"></label>
+          <button class="volt-btn">${esc(L('getOtp'))}</button>
+          <p class="err" id="err"></p>
+        </form>
+      ` : `
+        <form id="otpVerForm" class="stack">
+          <div class="otp-banner">
+            <span>${esc(L('demoOtpNotice'))} <b>${esc(demoOtp)}</b></span>
+            <button type="button" class="ghost small" id="fillOtp">${esc(L('tapFillOtp'))}</button>
+          </div>
+          <label>${esc(L('otpPrompt'))}<input name="otp" class="otp-input" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required placeholder="••••"></label>
+          <button class="volt-btn">${esc(L('verifyContinue'))}</button>
+          <button type="button" class="ghost small" id="chgPhone">${esc(L('changeNumber'))}</button>
+          <p class="err" id="err"></p>
+        </form>
+      `}
+    </section>`;
+
+    $('backHome').onclick = () => {
+      if (step === 'otp') { step = 'phone'; renderLogin(); }
+      else popPreLogin();
+    };
+    if (step === 'phone') {
+      $('otpReqForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const f = new FormData(e.target);
+        formName = String(f.get('name')).trim();
+        formPhone = String(f.get('phone')).trim();
+        try {
+          const r = await api('/api/auth/request-otp', 'POST', { role, name: formName, phone: formPhone, lang });
+          demoOtp = r.demoOtp;
+          step = 'otp';
+          renderLogin();
+        } catch (err) { $('err').textContent = err.message; }
+      };
+    } else {
+      $('fillOtp').onclick = () => { $('otpVerForm').otp.value = demoOtp; };
+      $('chgPhone').onclick = () => { step = 'phone'; renderLogin(); };
+      $('otpVerForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const otp = new FormData(e.target).get('otp');
+        try {
+          session = await api('/api/auth/verify-otp', 'POST', { role, name: formName, phone: formPhone, otp, lang, method: 'manual' });
+          localStorage.setItem('kaam_session', JSON.stringify(session));
+          currentTab = 'home';
+          tabHistory = [];
+          show();
+        } catch (err) { $('err').textContent = err.message; }
+      };
+    }
+  };
+  renderLogin();
+}
+
+// ---- Worker Mobile-First Shell (Centered Tap-to-Speak Mic in Bottom Nav!) ----
+const workerTabs = () => [
+  ['home', L('tabHome'), ICONS.home],
+  ['jobs', L('tabJobs'), ICONS.jobs],
+  ['bookings', L('tabBookings'), ICONS.bookings],
+  ['profile', L('tabProfile'), ICONS.profile],
+];
+const employerTabs = () => [
+  ['home', L('tabEmpHome'), ICONS.home],
+  ['jobs', L('tabEmpJobs'), ICONS.jobs],
+  ['workers', L('tabEmpWorkers'), ICONS.workers],
+  ['post', L('tabEmpPost'), ICONS.post],
+];
+
+let goTab = () => {};
+
+function workerShell() {
+  const tabs = workerTabs();
+  const pageGuideKey = { home: 'guideHome', jobs: 'guideJobs', bookings: 'guideBookings', profile: 'guideProfile' };
+
+  app.innerHTML = `<div class="workspace">
+    <div class="topbar">
+      <div class="topbar-left">
+        <button type="button" class="back-btn" id="pageBack">← ${esc(L('back'))}</button>
+        <h2 class="topbar-title" id="topTitle"></h2>
+      </div>
+      <div class="nav-controls">
+        <button type="button" class="hear-page-btn" id="hearPageBtn">🔊 ${esc(L('listen'))}</button>
+        ${langButtonsHtml()}
+        <button type="button" class="icon-btn" data-theme-toggle="1" aria-label="Toggle theme">◐</button>
+        <button type="button" class="ghost small" id="topOut">${esc(L('signOut'))}</button>
+      </div>
+    </div>
+    <section id="pane" class="pane"></section>
+  </div>`;
+
+  // Bottom nav with Tap-to-Speak Mic centered in the middle!
+  bottomNav.classList.remove('hidden');
+  bottomNav.innerHTML = `
+    <button type="button" class="bnav-btn" data-tab="home">${tabs[0][2]}<span>${esc(tabs[0][1])}</span></button>
+    <button type="button" class="bnav-btn" data-tab="jobs">${tabs[1][2]}<span>${esc(tabs[1][1])}</span></button>
+    <div class="bnav-mic-wrap">
+      <button type="button" class="bnav-mic" id="globalMicBtn" aria-label="${esc(L('tapMic'))}">🎤</button>
+      <span class="bnav-mic-lbl">${esc(L('tapMic'))}</span>
+    </div>
+    <button type="button" class="bnav-btn" data-tab="bookings">${tabs[2][2]}<span>${esc(tabs[2][1])}</span></button>
+    <button type="button" class="bnav-btn" data-tab="profile">${tabs[3][2]}<span>${esc(tabs[3][1])}</span></button>`;
+
+  wireLangAndTheme(app);
+  $('topOut').onclick = logout;
+  $('hearPageBtn').onclick = () => speakText(L(pageGuideKey[currentTab] || 'guideHome'));
+
+  goTab = (key, fromBack = false, speakGuide = true) => {
+    stopListening();
+    if (!fromBack && key !== currentTab) tabHistory.push(currentTab);
+    currentTab = key;
+    document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === key));
+    const found = tabs.find((t) => t[0] === key);
+    if ($('topTitle') && found) $('topTitle').textContent = found[1];
+    workerTab(key, $('pane'));
+    if (speakGuide && autoSpeakPage && key !== 'home') {
+      speakText(L(pageGuideKey[key] || 'guideHome'));
+    }
+  };
+
+  $('pageBack').onclick = () => {
+    stopSpeech();
+    stopListening();
+    if (tabHistory.length > 0) goTab(tabHistory.pop(), true, false);
+    else if (currentTab !== 'home') goTab('home', true, false);
+    else logout();
+  };
+
+  $('globalMicBtn').onclick = () => {
+    if (koalaCall && koalaStatus !== 'idle' && koalaStatus !== 'ended') {
+      endKoalaCall();
+      if (voiceBanner) voiceBanner.classList.add('hidden');
+      return;
+    }
+    if (isListening) {
+      stopListening();
+      if (voiceBanner) voiceBanner.classList.add('hidden');
+      return;
+    }
+    startLiveKoalaCall(false);
+  };
+
+  document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => goTab(b.dataset.tab); });
+  const valid = tabs.some((t) => t[0] === currentTab) ? currentTab : 'home';
+  goTab(valid, true, false);
+  connectWorkerEvents();
+  if (greetedSessionId !== session.id) {
+    greetedSessionId = session.id;
+    startLiveKoalaCall(true);
+  }
+}
+
+function connectWorkerEvents() {
+  if (!session || session.role !== 'worker') return;
+  if (eventSource) { try { eventSource.close(); } catch {} }
+  eventSource = new EventSource(`/api/events?userId=${encodeURIComponent(session.id)}`);
+  eventSource.onmessage = (ev) => {
+    try {
+      const action = JSON.parse(ev.data);
+      applyUiAction(action);
+    } catch {}
+  };
+}
+
+function endKoalaCall() {
+  if (koalaCall) {
+    try { koalaCall.end(); } catch {}
+    koalaCall = null;
+  }
+  koalaStatus = 'idle';
+  const gMic = $('globalMicBtn');
+  if (gMic) { gMic.classList.remove('live'); gMic.textContent = '🎤'; }
+}
+
+async function proposeJobOnLogin() {
+  if (!session || session.role !== 'worker' || !autoSpeakPage) return;
+  try {
+    const d = await api(`/api/dashboard?userId=${session.id}`);
+    const top = d.nearby && d.nearby[0];
+    let msg;
+    if (top) {
+      msg = `Namaste ${session.name}! You have a job proposal in ${top.area}: ${top.title} for ${top.pay}. Tap the mic to book or ask anything.`;
+    } else if (!d.profile || !d.profile.skill) {
+      msg = L('guideHome');
+    } else {
+      return;
+    }
+    showVoiceBanner(`<strong>KaryaSaathi:</strong> ${esc(msg)}`, 8000);
+    await speakText(msg);
+  } catch {}
+}
+
+async function startLiveKoalaCall(autoTriggered) {
+  if (!session || session.role !== 'worker') return;
+  if (window.HeyKoalaCall) {
+    try {
+      const tokRes = await api('/api/heykoala/token', 'POST', { userId: session.id, lang });
+      if (tokRes.available && tokRes.token) {
+        stopSpeech();
+        stopListening();
+        endKoalaCall();
+        const call = new window.HeyKoalaCall();
+        koalaCall = call;
+        const gMic = $('globalMicBtn');
+        call.on('status', (st) => {
+          koalaStatus = st;
+          if (gMic) {
+            const active = st !== 'idle' && st !== 'ended';
+            gMic.classList.toggle('live', active);
+            gMic.textContent = active ? '⏹' : '🎤';
+          }
+          if (st === 'connecting') showVoiceBanner('🎙️ <strong>Connecting to KaryaSaathi AI...</strong>');
+          else if (st === 'listening') showVoiceBanner(`🎙️ <strong>${esc(L('listeningNow'))}</strong>`);
+          else if (st === 'thinking') showVoiceBanner('🤖 <strong>Thinking...</strong>');
+          else if (st === 'ended') endKoalaCall();
+        });
+        call.on('transcript', (tr) => {
+          if (!tr || !tr.text) return;
+          const who = tr.speaker === 'agent' ? 'bot' : 'me';
+          showVoiceBanner(`<strong>${who === 'bot' ? 'KaryaSaathi' : esc(session.name)}:</strong> ${esc(tr.text)}`, tr.final ? 7000 : 0);
+          if (tr.final && $('log')) appendBubble($('log'), who, tr.text);
+        });
+        call.on('error', () => {
+          endKoalaCall();
+          if (!autoTriggered) {
+            showVoiceBanner(`🎙️ <strong>${esc(L('listeningNow'))}</strong>`);
+            startMicCapture(handleWorkerVoiceCommand);
+          }
+        });
+        await call.start({ token: tokRes.token });
+        return;
+      }
+    } catch {}
+  }
+  if (autoTriggered) {
+    proposeJobOnLogin();
+  } else {
+    showVoiceBanner(`🎙️ <strong>${esc(L('listeningNow'))}</strong>`);
+    startMicCapture(handleWorkerVoiceCommand);
+  }
+}
+
+function applyUiAction(a) {
+  if (!a || !a.type) return;
+  if (a.type === 'set_lang') {
+    lang = a.lang;
+    session.lang = lang;
+    localStorage.setItem('kaam_lang', lang);
+    localStorage.setItem('kaam_session', JSON.stringify(session));
+    show();
+  } else if (a.type === 'toggle_theme') {
+    dark = !dark;
+    applyTheme();
+  } else if (a.type === 'back') {
+    if (tabHistory.length > 0) goTab(tabHistory.pop(), true, false);
+    else if (currentTab !== 'home') goTab('home', true, false);
+  } else if (a.type === 'navigate') {
+    goTab(a.tab, false, false);
+  } else if (a.type === 'filter_jobs') {
+    voiceFilter = { skill: a.skill || '', area: a.area || '' };
+    if (currentTab !== 'jobs') goTab('jobs', false, false);
+    else workerTab('jobs', $('pane'));
+  } else if (a.type === 'call' && a.phone) {
+    window.location.href = `tel:${a.phone}`;
+  } else if (a.type === 'whatsapp' && a.phone) {
+    window.open(waUrl(a.phone, `Namaste ${a.name}, regarding "${a.jobTitle || ''}" on KaryaSaathi`), '_blank', 'noopener,noreferrer');
+  } else if (a.type === 'booked' || a.type === 'cancelled' || a.type === 'refresh') {
+    if (currentTab === 'home') refreshWorkerHome();
+    else workerTab(currentTab, $('pane'));
+  }
+}
+
+async function handleWorkerVoiceCommand(rawText) {
+  const text = String(rawText || '').trim();
+  if (!text) return;
+  showVoiceBanner(`🗣️ ${esc(text)} ...`);
+
+  // Append to Home chat log if currently visible
+  const chatLog = $('log');
+  if (chatLog) appendBubble(chatLog, 'me', text);
+
+  try {
+    const res = await api('/api/chat', 'POST', { userId: session.id, message: text, lang });
+    if (chatLog) appendBubble(chatLog, 'bot', res.reply);
+    if ($('stepHelper') && res.chatStep) renderStepHelper($('stepHelper'), res.chatStep);
+    showVoiceBanner(`<strong>KaryaSaathi:</strong> ${esc(res.reply)}`, 7000);
+
+    if (res.action) applyUiAction(res.action);
+    else if (currentTab === 'home') refreshWorkerHome();
+
+    if (autoSpeakPage) {
+      const myEpoch = speechEpoch + 1;
+      await speakText(res.reply);
+      if (autoListenMode && speechEpoch === myEpoch && session && session.role === 'worker' && !isListening) {
+        showVoiceBanner(`🎙️ <strong>${esc(L('listeningNow'))}</strong>`);
+        startMicCapture(handleWorkerVoiceCommand);
+      }
+    }
+  } catch (err) {
+    showVoiceBanner(`⚠️ ${esc(err.message)}`, 4000);
+  }
+}
+
+// ---- Employer Desktop Bento Shell ----
+function employerShell() {
+  const tabs = employerTabs();
+  const initial = esc((session.name || 'U')[0].toUpperCase());
+
+  app.innerHTML = `<div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="/" id="sideBrand">${LOGO_SVG}<span>KaryaSaathi</span></a>
+      <div class="bio-card">
+        <div class="avatar">${initial}</div>
+        <div class="bio-meta"><strong>${esc(session.name)}</strong></div>
+      </div>
+      <nav class="side-nav">
+        ${tabs.map(([k, l, ic]) => `<button type="button" class="side-btn" data-tab="${k}">${ic}<span>${esc(l)}</span></button>`).join('')}
+      </nav>
+      <div class="side-foot">
+        <button type="button" class="side-out" id="sideOut">${esc(L('signOut'))}</button>
+      </div>
+    </aside>
+    <div class="workspace">
+      <div class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="back-btn" id="pageBack">← ${esc(L('back'))}</button>
+          <h2 class="topbar-title" id="topTitle"></h2>
+        </div>
+        <div class="nav-controls">
+          ${langButtonsHtml()}
+          <button type="button" class="icon-btn" data-theme-toggle="1" aria-label="Toggle theme">◐</button>
+          <button type="button" class="ghost small" id="topOut">${esc(L('signOut'))}</button>
+        </div>
+      </div>
+      <section id="pane" class="pane"></section>
+    </div>
+  </div>`;
+
+  bottomNav.classList.remove('hidden');
+  bottomNav.innerHTML = tabs.map(([k, l, ic]) => `<button type="button" class="bnav-btn" data-tab="${k}">${ic}<span>${esc(l)}</span></button>`).join('');
+
+  wireLangAndTheme(app);
+  $('sideOut').onclick = logout;
+  $('topOut').onclick = logout;
+  $('sideBrand').onclick = (e) => { e.preventDefault(); goTab('home'); };
+
+  goTab = (key, fromBack = false) => {
+    if (!fromBack && key !== currentTab) tabHistory.push(currentTab);
+    currentTab = key;
+    document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === key));
+    const found = tabs.find((t) => t[0] === key);
+    if ($('topTitle') && found) $('topTitle').textContent = found[1];
+    employerTab(key, $('pane'));
+  };
+
+  $('pageBack').onclick = () => {
+    if (tabHistory.length > 0) goTab(tabHistory.pop(), true);
+    else if (currentTab !== 'home') goTab('home', true);
+    else logout();
+  };
+
+  document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => goTab(b.dataset.tab); });
+  const valid = tabs.some((t) => t[0] === currentTab) ? currentTab : 'home';
+  goTab(valid, true);
+}
+
+const stat = (label, value) => `<div class="stat"><span>${esc(label)}</span><b>${esc(value)}</b></div>`;
+
+// ---- Simple Picture-First Worker Views ----
+function workerTab(key, pane) {
+  ({ home: workerHome, jobs: jobsPane, bookings: workerBookings, profile: profilePane })[key](pane);
+}
+
+function appendBubble(log, from, text) {
+  const wrap = document.createElement('div');
+  wrap.className = `bubble-wrap ${from}`;
+  const b = document.createElement('div');
+  b.className = `bubble ${from}`;
+  b.textContent = text;
+  wrap.appendChild(b);
+  if (from === 'bot') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'speak-mini';
+    btn.textContent = `🔊 ${L('listen')}`;
+    btn.onclick = () => speakText(text);
+    wrap.appendChild(btn);
+  }
+  log.appendChild(wrap);
+  log.scrollTop = log.scrollHeight;
+}
+
+function renderStepHelper(helper, step) {
+  if (!helper) return;
+  if (step === 'skill') {
+    helper.innerHTML = `<div class="skill-grid">${SKILLS.slice(0, 11).map((s) =>
+      `<button type="button" class="skill-tile" data-pick="${s}"><span class="ico">${skillInfo(s).icon}</span><span>${esc(skillLabel(s))}</span></button>`
+    ).join('')}</div>`;
+    helper.querySelectorAll('[data-pick]').forEach((b) => { b.onclick = () => handleWorkerVoiceCommand(b.dataset.pick); });
+  } else {
+    helper.innerHTML = `<div class="quick-chips">
+      <button type="button" class="chip" data-quick="jobs">🔍 ${esc(L('seeJobs'))}</button>
+      <button type="button" class="chip" data-quick="book 1">✅ ${esc(L('bookFirst'))}</button>
+      <button type="button" class="chip" data-quick="call employer">📞 ${esc(L('call'))}</button>
+      <button type="button" class="chip" data-quick="reset">🔄 ${esc(L('startOver'))}</button>
+    </div>`;
+    helper.querySelectorAll('[data-quick]').forEach((b) => { b.onclick = () => handleWorkerVoiceCommand(b.dataset.quick); });
+  }
+}
+
+async function refreshWorkerHome() {
+  const top = $('top');
+  const tileJobs = $('tileJobsCount');
+  const tileBook = $('tileBookCount');
+  const tileCard = $('tileCardPct');
+  if (!top) return;
+  try {
+    const d = await api(`/api/dashboard?userId=${session.id}`);
+    if (d.user) {
+      session = { ...session, ...d.user };
+      localStorage.setItem('kaam_session', JSON.stringify(session));
+    }
+    if (tileJobs) tileJobs.textContent = d.stats.nearby;
+    if (tileBook) tileBook.textContent = d.stats.bookings;
+    if (tileCard) tileCard.textContent = `${d.stats.complete}%`;
+    top.innerHTML = d.nearby.length ? d.nearby.slice(0, 3).map(jobCard).join('') : empty(L('noMatchJobs'));
+    bindJobCards(top, refreshWorkerHome);
+  } catch (err) { showError($('pane'), err); }
+}
+
+async function workerHome(pane) {
+  pane.innerHTML = `<section class="worker-hero-card">
+      <div class="row">
+        <div>
+          <h1 style="color:#fff; font-size:22px; margin:0 0 2px;">${esc(L('hiUser'))}, ${esc(session.name)} 👋</h1>
+          <div class="small" style="color:#cbd5e1;">🎙️ ${esc(L('workerSub'))}</div>
+        </div>
+        ${session.kycVerified ? `<span class="bio-pill">✓ ${esc(L('kycVerifiedBadge'))}</span>` : ''}
+      </div>
+      <div class="toggles">
+        <label class="toggle"><input type="checkbox" id="speak" ${autoSpeakPage ? 'checked' : ''}> ${esc(L('readAloud'))}</label>
+        <label class="toggle"><input type="checkbox" id="autoListen" ${autoListenMode ? 'checked' : ''}> ${esc(L('autoListen'))}</label>
+      </div>
+      <div class="chat" id="log"></div>
+      <div id="stepHelper"></div>
+      <form id="chatForm" class="chatbar">
+        <input id="msg" placeholder="${esc(L('typePlaceholder'))}" autocomplete="off">
+        <button class="volt-btn">${esc(L('send'))}</button>
+      </form>
+    </section>
+
+    <div class="action-tiles">
+      <div class="action-tile" id="tileJobs" tabindex="0" role="button">
+        <button type="button" class="tile-say" data-say-tile="${esc(L('guideJobs'))}" aria-label="Hear">🔊</button>
+        <span class="t-ico">🔍</span>
+        <strong>${esc(L('tabJobs'))}</strong>
+        <span class="t-badge" id="tileJobsCount">0</span>
+      </div>
+      <div class="action-tile" id="tileBook" tabindex="0" role="button">
+        <button type="button" class="tile-say" data-say-tile="${esc(L('guideBookings'))}" aria-label="Hear">🔊</button>
+        <span class="t-ico">✅</span>
+        <strong>${esc(L('tabBookings'))}</strong>
+        <span class="t-badge" id="tileBookCount">0</span>
+      </div>
+      <div class="action-tile" id="tileCard" tabindex="0" role="button">
+        <button type="button" class="tile-say" data-say-tile="${esc(L('guideProfile'))}" aria-label="Hear">🔊</button>
+        <span class="t-ico">🪪</span>
+        <strong>${esc(L('tabProfile'))}</strong>
+        <span class="t-badge" id="tileCardPct">0%</span>
+      </div>
+    </div>
+
+    <h3 style="margin:6px 0 10px;">${esc(L('topJobs'))}</h3>
+    <div id="top" class="stack-list"></div>`;
+
+  $('tileJobs').onclick = (e) => { if (!e.target.closest('.tile-say')) goTab('jobs'); };
+  $('tileBook').onclick = (e) => { if (!e.target.closest('.tile-say')) goTab('bookings'); };
+  $('tileCard').onclick = (e) => { if (!e.target.closest('.tile-say')) goTab('profile'); };
+  pane.querySelectorAll('[data-say-tile]').forEach((b) => {
+    b.onclick = (e) => { e.stopPropagation(); speakText(b.dataset.sayTile); };
+  });
+  $('speak').onchange = (e) => {
+    autoSpeakPage = e.target.checked;
+    localStorage.setItem('kaam_autospeak', autoSpeakPage ? '1' : '0');
+    if (!autoSpeakPage) stopSpeech();
+  };
+  $('autoListen').onchange = (e) => {
+    autoListenMode = e.target.checked;
+    localStorage.setItem('kaam_autolisten', autoListenMode ? '1' : '0');
+  };
+  $('chatForm').onsubmit = (e) => {
+    e.preventDefault();
+    const val = $('msg').value.trim();
+    if (!val) return;
+    $('msg').value = '';
+    handleWorkerVoiceCommand(val);
+  };
+
+  Promise.all([
+    api(`/api/messages?userId=${session.id}`),
+    api(`/api/dashboard?userId=${session.id}`),
+  ]).then(([mRes, dRes]) => {
+    const log = $('log');
+    if (!log) return;
+    mRes.messages.forEach((m) => appendBubble(log, m.from, m.text));
+    const step = (dRes.profile && dRes.profile.skill && dRes.profile.area) ? 'done' : 'skill';
+    renderStepHelper($('stepHelper'), step);
+  }).catch((err) => {
+    if ($('log')) appendBubble($('log'), 'bot', err.message);
+  });
+
+  await refreshWorkerHome();
+}
+
+function jobCard(j) {
+  const s = skillInfo(j.skill);
+  const left = Math.max(0, (j.slots || 1) - (j.bookedCount || 0));
+  const phone = j.employerPhone || '';
+  return `<article class="card job">
+    <div class="job-head-pic">
+      <div class="job-ico-badge">${s.icon}</div>
+      <div style="flex:1; min-width:0;">
+        <h3 style="margin:0;">${esc(j.title)}</h3>
+        <span class="pill" style="margin-top:4px;">${esc(skillLabel(j.skill))}</span>
+      </div>
+    </div>
+    <div class="pay-pill">${esc(j.pay)} <small>/ ${esc(j.payType || 'day')}</small></div>
+    <div class="meta-row">
+      <span>📍 ${esc(j.area)}</span>
+      ${j.shift ? `<span>🕒 ${esc(j.shift)}</span>` : ''}
+      ${j.date ? `<span>📅 ${esc(j.date)}</span>` : ''}
+      <span>👥 ${left} ${esc(L('slotsLeft'))}</span>
+    </div>
+    <p class="muted small" style="margin:0;">${esc(L('postedBy'))} <b>${esc(j.employerName)}</b></p>
+    <div class="job-actions">
+      <button type="button" class="soft-btn" data-say="${esc(`${j.title}. ${j.area}. ${j.pay} per ${j.payType || 'day'}.`)}">🔊 ${esc(L('listen'))}</button>
+      ${j.booked ? `<button class="book-btn" disabled>${esc(L('bookedBtn'))}</button>` : `<button class="book-btn green-btn" data-book="${j.id}">${esc(L('bookWork'))}</button>`}
+    </div>
+    ${phone ? `<div class="contact-row">
+      <a class="call" href="tel:${esc(phone)}">📞 ${esc(L('call'))}</a>
+      <a class="wa-btn" href="${waUrl(phone, `Namaste ${j.employerName}, I saw "${j.title}" on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬 ${esc(L('whatsapp'))}</a>
+    </div>` : ''}
+  </article>`;
+}
+
+function bindJobCards(container, onBooked) {
+  container.querySelectorAll('[data-say]').forEach((b) => { b.onclick = () => speakText(b.dataset.say); });
+  container.querySelectorAll('[data-book]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api('/api/bookings', 'POST', { userId: session.id, jobId: b.dataset.book });
+        b.textContent = L('bookedBtn');
+        b.disabled = true;
+        if (onBooked) onBooked();
+      } catch (err) { alert(err.message); }
+    };
+  });
+}
+
+async function jobsPane(pane) {
+  let skill = voiceFilter.skill || '';
+  const initialArea = voiceFilter.area || '';
+  voiceFilter = { skill: '', area: '' };
+
+  pane.innerHTML = `<input id="area" class="search" value="${esc(initialArea)}" placeholder="${esc(L('searchArea'))}">
+    <div class="chips">
+      <button class="chip ${skill === '' ? 'on' : ''}" data-skill="">${esc(L('allSkills'))}</button>
+      ${SKILLS.map((s) => `<button class="chip ${skill === s ? 'on' : ''}" data-skill="${s}">${skillInfo(s).icon} ${esc(skillLabel(s))}</button>`).join('')}
+    </div>
+    <div id="list" class="grid"></div>`;
+  const load = async () => {
+    const list = $('list');
+    try {
+      const q = `area=${encodeURIComponent($('area').value.trim())}&skill=${encodeURIComponent(skill)}&userId=${session.id}`;
+      const { jobs } = await api(`/api/jobs?${q}`);
+      list.innerHTML = jobs.length ? jobs.map(jobCard).join('') : empty(L('noMatchJobs'));
+      bindJobCards(list, load);
+    } catch (err) { list.textContent = err.message; }
+  };
+  pane.querySelectorAll('.chip').forEach((c) => {
+    c.onclick = () => {
+      skill = c.dataset.skill;
+      pane.querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === c));
+      load();
+    };
+  });
+  let timer;
+  $('area').oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
+  load();
+}
+
+async function workerBookings(pane) {
+  pane.innerHTML = `<div id="list" class="stack-list"></div>`;
+  try {
+    const { bookings } = await api(`/api/bookings?userId=${session.id}`);
+    $('list').innerHTML = bookings.length ? bookings.map((b) => {
+      const statusText = L('status_' + (b.status || 'booked'));
+      return `<article class="card stack">
+        <div class="row">
+          <div class="job-head-pic">
+            <div class="job-ico-badge">${skillInfo(b.job.skill).icon}</div>
+            <div>
+              <h3 style="margin:0;">${esc(b.job.title)}</h3>
+              <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">
+                <span class="pill ${esc(b.status || 'booked')}">${esc(statusText)}</span>
+                ${b.job.status === 'closed' ? `<span class="pill closed">${esc(L('status_closed'))}</span>` : ''}
+                ${b.rating ? `<span class="pill star">★ ${b.rating}/5</span>` : ''}
+              </div>
+            </div>
+          </div>
+          <button type="button" class="soft-btn small" data-say="${esc(`${b.job.title}. ${statusText}. ${b.employer.name}.`)}">🔊 ${esc(L('listen'))}</button>
+        </div>
+        <p class="muted" style="margin:0;">📍 ${esc(b.job.area)} · <b>${esc(b.job.pay)}</b>/${esc(b.job.payType || 'day')} · ${esc(L('postedBy'))} <b>${esc(b.employer.name)}</b></p>
+        <div class="contact-row">
+          <a class="call" href="tel:${esc(b.employer.phone)}">📞 ${esc(L('call'))}</a>
+          <a class="wa-btn" href="${waUrl(b.employer.phone, `Namaste ${b.employer.name}, I booked "${b.job.title}" on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬 ${esc(L('whatsapp'))}</a>
+        </div>
+        ${b.status !== 'completed' ? `<button class="danger-btn small" data-cancel="${b.id}">${esc(L('cancel'))}</button>` : ''}
+      </article>`;
+    }).join('') : empty(L('noBookings'));
+
+    pane.querySelectorAll('[data-say]').forEach((b) => { b.onclick = () => speakText(b.dataset.say); });
+    pane.querySelectorAll('[data-cancel]').forEach((b) => {
+      b.onclick = async () => {
+        if (!confirm('Cancel this booking?')) return;
+        try {
+          await api(`/api/bookings/${b.dataset.cancel}?userId=${session.id}`, 'DELETE');
+          workerBookings(pane);
+        } catch (err) { alert(err.message); }
+      };
+    });
+  } catch (err) { showError(pane, err); }
+}
+
+async function profilePane(pane) {
+  try {
+    const { profile: p, stats, user } = await api(`/api/dashboard?userId=${session.id}`);
+    let selSkill = p.skill || '';
+    let selArea = p.area || '';
+    let selExp = p.experience || '';
+
+    const renderProfile = () => {
+      const ratingStr = user && user.ratingCount > 0 ? `★ ${user.rating}` : '—';
+      pane.innerHTML = `<div class="stats narrow-l" style="margin-bottom:14px;">
+          ${stat(L('ratingStat'), ratingStr)}
+          ${stat(L('completedJobs'), user ? user.completedJobs : 0)}
+          ${stat(L('profileStat'), stats.complete + '%')}
+        </div>
+        <section class="card narrow-l stack">
+          <div class="row">
+            <p class="muted" style="margin:0;">${esc(L('profileSub'))}</p>
+            <button type="button" class="soft-btn small" id="hearProf">🔊 ${esc(L('listen'))}</button>
+          </div>
+          <div class="bar"><span style="width:${stats.complete}%"></span></div>
+
+          <div>
+            <h3 style="margin-bottom:8px;">${esc(L('tapYourWork'))}</h3>
+            <div class="skill-grid">
+              ${SKILLS.map((s) => `<button type="button" class="skill-tile ${selSkill === s ? 'on' : ''}" data-pskill="${s}">
+                <span class="ico">${skillInfo(s).icon}</span><span>${esc(skillLabel(s))}</span>
+              </button>`).join('')}
+            </div>
+          </div>
+
+          <div>
+            <h3 style="margin-bottom:8px;">${esc(L('tapYourCity'))}</h3>
+            <div class="chips" style="margin-bottom:8px;">
+              ${CITIES.map((c) => `<button type="button" class="chip ${selArea.toLowerCase() === c.toLowerCase() ? 'on' : ''}" data-pcity="${esc(c)}">📍 ${esc(c)}</button>`).join('')}
+            </div>
+            <input id="pAreaInput" value="${esc(selArea)}" placeholder="${esc(L('otherCity'))}">
+          </div>
+
+          <div>
+            <h3 style="margin-bottom:8px;">${esc(L('tapYears'))}</h3>
+            <div class="chips" style="margin-bottom:0;">
+              ${['1', '2', '3', '5', '8'].map((y) => `<button type="button" class="chip ${selExp === y ? 'on' : ''}" data-pexp="${y}">${y === '8' ? '8+' : y} yrs</button>`).join('')}
+            </div>
+          </div>
+
+          <button type="button" class="green-btn" id="savePicProfile">✅ ${esc(L('saveProfile'))}</button>
+          <p class="ok" id="ok"></p><p class="err" id="err"></p>
+        </section>`;
+
+      $('hearProf').onclick = () => speakText(L('guideProfile'));
+      pane.querySelectorAll('[data-pskill]').forEach((b) => {
+        b.onclick = () => { selSkill = b.dataset.pskill; renderProfile(); };
+      });
+      pane.querySelectorAll('[data-pcity]').forEach((b) => {
+        b.onclick = () => { selArea = b.dataset.pcity; renderProfile(); };
+      });
+      $('pAreaInput').oninput = (e) => { selArea = e.target.value; };
+      pane.querySelectorAll('[data-pexp]').forEach((b) => {
+        b.onclick = () => { selExp = b.dataset.pexp; renderProfile(); };
+      });
+      $('savePicProfile').onclick = async () => {
+        $('ok').textContent = '';
+        $('err').textContent = '';
+        try {
+          await api('/api/profile', 'PUT', { userId: session.id, skill: selSkill, area: selArea.trim(), experience: selExp });
+          $('ok').textContent = L('profileSaved');
+          speakText(L('profileSaved'));
+        } catch (err) { $('err').textContent = err.message; }
+      };
+    };
+    renderProfile();
+  } catch (err) { showError(pane, err); }
+}
+
+// ---- Employer Views ----
+function employerTab(key, pane) {
+  ({ home: employerHome, jobs: myJobs, workers: workersDirectory, post: postPane })[key](pane);
+}
+
+async function employerHome(pane) {
+  pane.innerHTML = `<div class="bento-banner">
+      <div>
+        <h1>${esc(L('hiUser'))}, ${esc(session.name)}</h1>
+        <p>${esc(L('empSub'))}</p>
+      </div>
+      <button class="volt-btn" id="goPost">${esc(L('postJobBtn'))}</button>
+    </div>
+    <div class="stats" id="stats" style="margin-bottom:18px;"></div>
+    <h3>${esc(L('recentBookings'))}</h3>
+    <div id="list" class="stack-list"></div>`;
+  $('goPost').onclick = () => goTab('post');
+  try {
+    const d = await api(`/api/dashboard?userId=${session.id}`);
+    $('stats').innerHTML = stat(L('openJobsStat'), d.stats.open)
+      + stat(L('totalJobsStat'), d.stats.total)
+      + stat(L('workersBookedStat'), d.stats.bookings);
+    $('list').innerHTML = d.bookings.length
+      ? d.bookings.slice(0, 8).map((b) => employerBookingCard(b)).join('')
+      : empty(L('noEmpBookings'));
+    bindEmployerBookingActions($('list'), () => employerHome(pane));
+  } catch (err) { showError(pane, err); }
+}
+
+function employerBookingCard(b) {
+  const st = b.status || 'booked';
+  const starTxt = b.worker.ratingCount > 0 ? `★ ${b.worker.rating} (${b.worker.completedJobs})` : 'New';
+  return `<article class="card">
+    <div class="row">
+      <div>
+        <div class="row" style="justify-content:flex-start; gap:8px;">
+          <h3>${esc(b.worker.name)}</h3>
+          <span class="pill">${skillInfo(b.worker.skill).icon} ${esc(skillLabel(b.worker.skill))}</span>
+          <span class="pill star">${esc(starTxt)}</span>
+          <span class="pill ${esc(st)}">${esc(L('status_' + st))}</span>
+        </div>
+        <p class="muted" style="margin:4px 0 0;">${esc(b.job.title)} · ${esc(b.worker.area || b.job.area)}</p>
+      </div>
+      <div class="actions-col">
+        <a class="call" href="tel:${esc(b.worker.phone)}">📞 ${esc(L('call'))}</a>
+        <a class="wa-btn" href="${waUrl(b.worker.phone, `Namaste ${b.worker.name}, regarding "${b.job.title}" on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬 ${esc(L('whatsapp'))}</a>
+        ${st === 'booked' ? `<button class="green-btn small" data-bstatus="${b.id}:accepted">${esc(L('accept'))}</button>
+          <button class="danger-btn small" data-bstatus="${b.id}:rejected">${esc(L('reject'))}</button>` : ''}
+        ${st === 'accepted' || st === 'booked' ? `<button class="soft-btn small" data-complete="${b.id}">${esc(L('markDone'))}</button>` : ''}
+        ${b.rating ? `<span class="pill star">Rated ★ ${b.rating}</span>` : ''}
+      </div>
+    </div>
+  </article>`;
+}
+
+function bindEmployerBookingActions(container, reload) {
+  container.querySelectorAll('[data-bstatus]').forEach((btn) => {
+    btn.onclick = async () => {
+      const [id, status] = btn.dataset.bstatus.split(':');
+      try {
+        await api(`/api/bookings/${id}/status`, 'POST', { userId: session.id, status });
+        reload();
+      } catch (err) { alert(err.message); }
+    };
+  });
+  container.querySelectorAll('[data-complete]').forEach((btn) => {
+    btn.onclick = async () => {
+      const raw = prompt(L('ratePrompt'), '5');
+      if (raw === null) return;
+      const rating = Math.min(5, Math.max(1, Number(raw) || 5));
+      try {
+        await api(`/api/bookings/${btn.dataset.complete}/status`, 'POST', { userId: session.id, status: 'completed', rating });
+        reload();
+      } catch (err) { alert(err.message); }
+    };
+  });
+}
+
+async function myJobs(pane) {
+  pane.innerHTML = `<div id="list" class="stack-list"></div>`;
+  try {
+    const { jobs } = await api(`/api/jobs/mine?userId=${session.id}`);
+    $('list').innerHTML = jobs.length ? jobs.map((j) => `<article class="card">
+      <div class="row">
+        <h3>${skillInfo(j.skill).icon} ${esc(j.title)}</h3>
+        <span class="pill ${esc(j.status)}">${esc(L('status_' + j.status))}</span>
+      </div>
+      <p class="muted" style="margin:4px 0;">${esc(skillLabel(j.skill))} · ${esc(j.area)} · ${esc(j.pay)}/${esc(j.payType || 'day')} · ${j.bookedCount}/${j.slots}</p>
+      ${j.workers.map((w) => `<div class="row sub">
+        <span><b>${esc(w.name)}</b> · ${esc(skillLabel(w.skill))} · <span class="pill star">${w.ratingCount ? '★ ' + w.rating : 'New'}</span> <span class="pill ${esc(w.status)}">${esc(L('status_' + w.status))}</span></span>
+        <div class="actions-col">
+          <a class="call" href="tel:${esc(w.phone)}">📞 ${esc(L('call'))}</a>
+          <a class="wa-btn" href="${waUrl(w.phone, `Namaste ${w.name}, regarding "${j.title}" on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬</a>
+          ${w.status === 'booked' ? `<button class="green-btn small" data-bstatus="${w.bookingId}:accepted">${esc(L('accept'))}</button>` : ''}
+          ${w.status !== 'completed' && w.status !== 'rejected' ? `<button class="soft-btn small" data-complete="${w.bookingId}">${esc(L('markDone'))}</button>` : ''}
+        </div>
+      </div>`).join('')}
+      ${j.status === 'open' ? `<button class="ghost small" style="margin-top:10px;" data-close="${j.id}">${esc(L('closeJob'))}</button>` : ''}
+    </article>`).join('') : empty(L('noEmpBookings'));
+
+    bindEmployerBookingActions($('list'), () => myJobs(pane));
+    pane.querySelectorAll('[data-close]').forEach((b) => {
+      b.onclick = async () => {
+        if (!confirm('Close this job?')) return;
+        try {
+          await api(`/api/jobs/${b.dataset.close}/close`, 'POST', { userId: session.id });
+          myJobs(pane);
+        } catch (err) { alert(err.message); }
+      };
+    });
+  } catch (err) { showError(pane, err); }
+}
+
+async function workersDirectory(pane) {
+  pane.innerHTML = `<input id="wArea" class="search" placeholder="${esc(L('areaLabel'))}">
+    <div class="chips">
+      <button class="chip on" data-skill="">${esc(L('allSkills'))}</button>
+      ${SKILLS.slice(0, 11).map((s) => `<button class="chip" data-skill="${s}">${skillInfo(s).icon} ${esc(skillLabel(s))}</button>`).join('')}
+    </div>
+    <div id="wList" class="grid"></div>`;
+  let skill = '';
+  const load = async () => {
+    try {
+      const q = `userId=${session.id}&skill=${encodeURIComponent(skill)}&area=${encodeURIComponent($('wArea').value.trim())}`;
+      const { workers } = await api(`/api/workers?${q}`);
+      $('wList').innerHTML = workers.length ? workers.map((w) => `<article class="card">
+        <div class="row">
+          <h3>${esc(w.name)}</h3>
+          <span class="pill star">${w.ratingCount ? '★ ' + w.rating : 'New'}</span>
+        </div>
+        <p style="margin:4px 0;">${skillInfo(w.skill).icon} <b>${esc(skillLabel(w.skill))}</b></p>
+        <p class="muted small" style="margin:2px 0;">📍 ${esc(w.area)} · ${esc(w.experience || 0)} yrs · ${w.completedJobs} ${esc(L('completedJobs'))}</p>
+        <div class="contact-row" style="margin-top:10px;">
+          <a class="call" href="tel:${esc(w.phone)}">📞 ${esc(L('call'))}</a>
+          <a class="wa-btn" href="${waUrl(w.phone, `Namaste ${w.name}, I found your profile on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬 ${esc(L('whatsapp'))}</a>
+        </div>
+      </article>`).join('') : empty(L('noWorkers'));
+    } catch (err) { showError(pane, err); }
+  };
+  pane.querySelectorAll('.chip').forEach((c) => {
+    c.onclick = () => {
+      skill = c.dataset.skill;
+      pane.querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === c));
+      load();
+    };
+  });
+  let timer;
+  $('wArea').oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
+  load();
+}
+
+function postPane(pane) {
+  pane.innerHTML = `<section class="card narrow-l">
+      <p class="muted" style="margin:0 0 14px;">${esc(L('postJobSub'))}</p>
+      <form id="jobForm" class="stack">
+      <label>${esc(L('jobTitleLabel'))}<input name="title" required placeholder="e.g. Fix 3 ceiling fans"></label>
+      <div class="form-grid">
+        <label>${esc(L('skillLabel'))}<select name="skill">${skillOptions()}</select></label>
+        <label>${esc(L('areaLabel'))}<input name="area" required placeholder="e.g. Pune Camp"></label>
+      </div>
+      <div class="form-grid">
+        <label>${esc(L('payLabel'))}<input name="pay" required placeholder="e.g. Rs 700"></label>
+        <label>${esc(L('payTypeLabel'))}<select name="payType">
+          <option value="day">Per day</option>
+          <option value="hour">Per hour</option>
+          <option value="fixed">Fixed</option>
+        </select></label>
+      </div>
+      <div class="form-grid">
+        <label>${esc(L('shiftLabel'))}<input name="shift" placeholder="e.g. 9 AM - 5 PM"></label>
+        <label>${esc(L('dateLabel'))}<input name="date" placeholder="e.g. Tomorrow"></label>
+      </div>
+      <label>${esc(L('slotsLabel'))}<input name="slots" type="number" min="1" max="20" value="1"></label>
+      <button class="volt-btn">${esc(L('postSubmit'))}</button>
+      <p class="err" id="err"></p><p class="ok" id="ok"></p>
+    </form></section>`;
+  $('jobForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    $('err').textContent = '';
+    $('ok').textContent = '';
+    try {
+      await api('/api/jobs', 'POST', { ...f, userId: session.id });
+      e.target.reset();
+      $('ok').textContent = L('jobPosted');
+    } catch (err) { $('err').textContent = err.message; }
+  };
+}
+
+show();

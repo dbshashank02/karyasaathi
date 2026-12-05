@@ -1,0 +1,1279 @@
+#!/usr/bin/env node
+'use strict';
+// KaryaSaathi: dependency-free server for local workers & employers.
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+// Load .env if present (without overriding existing process.env)
+try {
+  const envPath = path.join(__dirname, '.env');
+  if (fs.existsSync(envPath)) {
+    for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+      if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
+    }
+  }
+} catch {}
+
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
+const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
+const PUBLIC = path.join(__dirname, 'public');
+const SKILLS = [
+  'electrician', 'plumber', 'carpenter', 'painter', 'driver', 'cook',
+  'mason', 'tailor', 'cleaner', 'mechanic', 'gardener', 'other',
+];
+const LANGS = ['en', 'hi', 'mr', 'ta', 'kn'];
+const LANG_BCP47 = { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN', ta: 'ta-IN', kn: 'kn-IN' };
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
+};
+
+const SKILL_KEYWORDS = {
+  electrician: ['electrician', 'electric', 'wiring', 'fan', 'light', 'bijli', 'बिजली', 'इलेक्ट्रीशियन', 'इलेक्ट्रिशियन', 'வீட்டு மின்சாரம்', 'எலக்ட்ரீஷியன்', 'மின்சார', 'ಎಲೆಕ್ಟ್ರಿಷಿಯನ್', 'ವಿದ್ಯುತ್'],
+  plumber: ['plumber', 'plumbing', 'pipe', 'tap', 'water', 'nal', 'नल', 'प्लंबर', 'पाइप', 'प्लम्बर', 'பிளம்பர்', 'குழாய்', 'ಪ್ಲಂಬರ್', 'ನಳ', 'ಪೈಪ್'],
+  carpenter: ['carpenter', 'wood', 'furniture', 'door', 'sutar', 'badhai', 'बढ़ई', 'सुतार', 'कारपेंटर', 'लकड़ी', 'தச்சர்', 'மரவேலை', 'ಬಡಗಿ', 'ಮರದ'],
+  painter: ['painter', 'paint', 'wall', 'colour', 'color', 'rang', 'पेंटर', 'रंग', 'रंगारी', 'पेंट', 'பெயிண்டர்', 'வண்ணம்', 'ಪೇಂಟರ್', 'ಬಣ್ಣ'],
+  driver: ['driver', 'drive', 'car', 'auto', 'truck', 'delivery', 'gadi', 'ड्राइवर', 'गाड़ी', 'चालक', 'ஓட்டுநர்', 'டிரைவர்', 'ಡ್ರೈವರ್', 'ಚಾಲಕ'],
+  cook: ['cook', 'cooking', 'chef', 'kitchen', 'food', 'khana', 'rasoi', 'रसोइया', 'खाना', 'स्वयंपाकी', 'कुक', 'சமையல்', 'சமையல்காரர்', 'ಅಡುಗೆ'],
+  mason: ['mason', 'brick', 'cement', 'tiles', 'construction', 'mistri', 'rajmistri', 'गवंडी', 'मिस्त्री', 'राजमिस्त्री', 'बांधकाम', 'கொத்தனார்', 'மேஸ்திரி', 'ಮೇಸ್ತ್ರಿ', 'ಗಾರೆ'],
+  tailor: ['tailor', 'stitch', 'sewing', 'clothes', 'darzi', 'shimpi', 'दर्जी', 'शिंपी', 'सिलाई', 'தையல்காரர்', 'தையல்', 'ಟೈಲರ್', 'ದರ್ಜಿ'],
+  cleaner: ['cleaner', 'clean', 'maid', 'housekeeping', 'wash', 'safai', 'झाड़ू', 'सफाई', 'स्वच्छता', 'क्लीनर', 'சுத்தம்', 'துப்புரவு', 'ಸ್ವಚ್ಛತೆ', 'ಕ್ಲೀನರ್'],
+  mechanic: ['mechanic', 'repair', 'bike', 'garage', 'ac', 'fridge', 'मैकेनिक', 'रिपेयर', 'मेकॅनिक', 'दुरुस्ती', 'மெக்கானிக்', 'பழுது', 'ಮೆಕ್ಯಾನಿಕ್', 'ರಿಪೇರಿ'],
+  gardener: ['gardener', 'garden', 'plant', 'lawn', 'mali', 'माली', 'बगीचा', 'माळी', 'தோட்டக்காரர்', 'ತೋಟಗಾರ', 'ಮಾಲಿ'],
+};
+
+const BOT_TEXT = {
+  en: {
+    welcome: (n) => `Hello ${n}! Tap the mic and tell me what work you do. For example: electrician, plumber, driver, or cook.`,
+    askSkill: 'What work do you do? Say or tap a skill like electrician, plumber, or driver.',
+    gotSkillAskArea: (s) => `Got it: ${s}. Which area or city do you work in?`,
+    askExp: 'How many years of experience do you have? Say a number like 3.',
+    saved: (p) => `Profile saved: ${p.skill} in ${p.area}, ${p.experience} years experience.`,
+    noJobs: 'No open jobs match your profile right now. Try "jobs" again soon or open Find Work.',
+    jobsHeader: 'Jobs near you:',
+    jobsFooter: 'Say "book 1" (or tap Book #1) to book the first job.',
+    bookNotFound: 'Please say "jobs" first, then say "book 1" to book a job.',
+    booked: (j) => `Booked "${j.title}" in ${j.area}. The employer can now call you!`,
+    reset: 'Okay, let us start again. What work do you do?',
+    help: 'Say "jobs" to hear work near you, "book 1" to book the first job, or "reset" to update your profile.',
+    navJobs: 'Opening Find Work so you can see all jobs.',
+    navBookings: 'Opening My Bookings.',
+    navProfile: 'Opening your Profile.',
+    navHome: 'Going back Home.',
+    cancelled: 'Cancelled your latest booking.',
+    noBookingToCancel: 'You have no active booking to cancel.',
+    langChanged: 'Language switched to English.',
+    goingBack: 'Going back.',
+    calling: (n) => `Calling ${n}.`,
+    whatsapp: (n) => `Opening WhatsApp for ${n}.`,
+    noEmployer: 'Book a job or view jobs first so I know which employer to contact.',
+    updated: (k, v) => `Updated your ${k} to ${v}.`,
+  },
+  hi: {
+    welcome: (n) => `नमस्ते ${n}! माइक दबाकर बताएं आप क्या काम करते हैं। जैसे: बिजली, प्लंबर, ड्राइवर या खाना बनाना।`,
+    askSkill: 'आप क्या काम करते हैं? बोलें या चुनें: बिजली, प्लंबर, ड्राइवर, पेंटर।',
+    gotSkillAskArea: (s) => `ठीक है: ${s}। आप किस इलाके या शहर में काम करते हैं?`,
+    askExp: 'आपको कितने साल का अनुभव है? कोई नंबर बोलें, जैसे 3।',
+    saved: (p) => `आपकी प्रोफ़ाइल बन गई: ${p.skill}, ${p.area}, ${p.experience} साल का अनुभव।`,
+    noJobs: 'अभी आपके लिए कोई खाली काम नहीं मिला। थोड़ी देर बाद फिर पूछें।',
+    jobsHeader: 'आपके पास के काम:',
+    jobsFooter: 'पहला काम बुक करने के लिए "बुक 1" बोलें या Book #1 दबाएं।',
+    bookNotFound: 'पहले "काम दिखाओ" बोलें, फिर "बुक 1" कहें।',
+    booked: (j) => `"${j.title}" (${j.area}) बुक हो गया! मालिक अब आपको फोन कर सकते हैं।`,
+    reset: 'ठीक है, फिर से शुरू करते हैं। आप क्या काम करते हैं?',
+    help: 'काम देखने के लिए "काम दिखाओ", बुक करने के लिए "बुक 1", या बदलने के लिए "रीसेट" बोलें।',
+    navJobs: 'सभी काम की सूची खोल रहा हूँ।',
+    navBookings: 'आपकी बुकिंग खोल रहा हूँ।',
+    navProfile: 'आपकी प्रोफ़ाइल खोल रहा हूँ।',
+    navHome: 'होम पेज पर जा रहा हूँ।',
+    cancelled: 'आपकी आखिरी बुकिंग रद्द कर दी गई।',
+    noBookingToCancel: 'रद्द करने के लिए कोई बुकिंग नहीं है।',
+    langChanged: 'भाषा हिंदी कर दी गई है।',
+    goingBack: 'पिछले पेज पर जा रहा हूँ।',
+    calling: (n) => `${n} को कॉल कर रहा हूँ।`,
+    whatsapp: (n) => `${n} के लिए व्हाट्सएप खोल रहा हूँ।`,
+    noEmployer: 'पहले कोई काम देखें या बुक करें, फिर मालिक को कॉल कर पाएंगे।',
+    updated: (k, v) => `आपका ${k} बदलकर ${v} कर दिया गया है।`,
+  },
+  mr: {
+    welcome: (n) => `नमस्कार ${n}! माइक दाबून सांगा तुम्ही काय काम करता. जसे: इलेक्ट्रिशियन, प्लंबर, ड्रायव्हर किंवा स्वयंपाकी.`,
+    askSkill: 'तुम्ही काय काम करता? बोला किंवा निवडा: इलेक्ट्रिशियन, प्लंबर, सुतार, ड्रायव्हर.',
+    gotSkillAskArea: (s) => `समजले: ${s}. तुम्ही कोणत्या भागात किंवा शहरात काम करता?`,
+    askExp: 'तुम्हाला किती वर्षांचा अनुभव आहे? संख्या सांगा, जसे 3.',
+    saved: (p) => `तुमची प्रोफाइल जतन झाली: ${p.skill}, ${p.area}, ${p.experience} वर्षे अनुभव.`,
+    noJobs: 'सध्या तुमच्या जवळ कोणतेही काम उपलब्ध नाही. नंतर पुन्हा तपासा.',
+    jobsHeader: 'तुमच्या जवळची कामे:',
+    jobsFooter: 'पहिले काम बुक करण्यासाठी "बुक 1" बोला किंवा Book #1 दाबा.',
+    bookNotFound: 'आधी "कामे दाखवा" बोला आणि मग "बुक 1" म्हणा.',
+    booked: (j) => `"${j.title}" (${j.area}) बुक झाले! मालक आता तुम्हाला फोन करतील.`,
+    reset: 'ठीक आहे, पुन्हा सुरू करूया. तुम्ही काय काम करता?',
+    help: '"कामे दाखवा", "बुक 1" किंवा प्रोफाइल बदलण्यासाठी "रीसेट" बोला.',
+    navJobs: 'सर्व कामे उघडत आहे.',
+    navBookings: 'तुमची बुकिंग्ज उघडत आहे.',
+    navProfile: 'तुमची प्रोफाइल उघडत आहे.',
+    navHome: 'होम पेजवर जात आहे.',
+    cancelled: 'तुमची शेवटची बुकिंग रद्द केली आहे.',
+    noBookingToCancel: 'रद्द करण्यासाठी कोणतीही बुकिंग नाही.',
+    langChanged: 'भाषा मराठी केली आहे.',
+    goingBack: 'मागील पानावर जात आहे.',
+    calling: (n) => `${n} यांना कॉल करत आहे.`,
+    whatsapp: (n) => `${n} साठी व्हाट्सअॅप उघडत आहे.`,
+    noEmployer: 'आधी काम पहा किंवा बुक करा, मग मालकाला कॉल करता येईल.',
+    updated: (k, v) => `तुमचे ${k} बदलून ${v} केले आहे.`,
+  },
+  ta: {
+    welcome: (n) => `வணக்கம் ${n}! மைக்கை அழுத்தி நீங்கள் என்ன வேலை செய்கிறீர்கள் என்று சொல்லுங்கள். உதாரணம்: எலக்ட்ரீஷியன், பிளம்பர், ஓட்டுநர்.`,
+    askSkill: 'நீங்கள் என்ன வேலை செய்கிறீர்கள்? சொல்லுங்கள் அல்லது தேர்வு செய்யுங்கள்.',
+    gotSkillAskArea: (s) => `புரிந்தது: ${s}. நீங்கள் எந்த ஊரில் அல்லது பகுதியில் வேலை செய்கிறீர்கள்?`,
+    askExp: 'உங்களுக்கு எத்தனை வருட அனுபவம் உள்ளது? 3 போன்ற எண்ணைச் சொல்லுங்கள்.',
+    saved: (p) => `உங்கள் சுயவிவரம் சேமிக்கப்பட்டது: ${p.skill}, ${p.area}, ${p.experience} வருடம்.`,
+    noJobs: 'உங்கள் பகுதியில் இப்போது வேலைகள் இல்லை. சிறிது நேரம் கழித்து மீண்டும் முயற்சிக்கவும்.',
+    jobsHeader: 'அருகிலுள்ள வேலைகள்:',
+    jobsFooter: 'முதல் வேலையைப் பதிவு செய்ய "book 1" என்று சொல்லுங்கள்.',
+    bookNotFound: 'முதலில் "jobs" என்று சொல்லிப் பிறகு "book 1" சொல்லுங்கள்.',
+    booked: (j) => `"${j.title}" (${j.area}) பதிவு செய்யப்பட்டது! முதலாளி உங்களை அழைப்பார்.`,
+    reset: 'சரி, மீண்டும் தொடங்கலாம். நீங்கள் என்ன வேலை செய்கிறீர்கள்?',
+    help: 'வேலைகளைப் பார்க்க "jobs", பதிவு செய்ய "book 1", மாற்ற "reset" என்று சொல்லுங்கள்.',
+    navJobs: 'அனைத்து வேலைகளையும் திறக்கிறேன்.',
+    navBookings: 'உங்கள் பதிவுகளைத் திறக்கிறேன்.',
+    navProfile: 'உங்கள் சுயவிவரத்தைத் திறக்கிறேன்.',
+    navHome: 'முகப்புப் பக்கத்திற்குச் செல்கிறேன்.',
+    cancelled: 'உங்கள் கடைசி பதிவு ரத்து செய்யப்பட்டது.',
+    noBookingToCancel: 'ரத்து செய்ய பதிவுகள் எதுவும் இல்லை.',
+    langChanged: 'மொழி தமிழ் என மாற்றப்பட்டது.',
+    goingBack: 'முந்தைய பக்கத்திற்குச் செல்கிறேன்.',
+    calling: (n) => `${n} அவர்களை அழைக்கிறேன்.`,
+    whatsapp: (n) => `${n} அவர்களுக்கு வாட்ஸ்அப் திறக்கிறேன்.`,
+    noEmployer: 'முதலில் வேலை பார்க்கவும் அல்லது பதிவு செய்யவும்.',
+    updated: (k, v) => `உங்கள் ${k} ${v} என மாற்றப்பட்டது.`,
+  },
+  kn: {
+    welcome: (n) => `ನಮಸ್ಕಾರ ${n}! ಕಾರ್ಯಸಾಥಿಗೆ ಸ್ವಾಗತ. ಮೈಕ್ ಒತ್ತಿ ನೀವು ಯಾವ ಕೆಲಸ ಮಾಡುತ್ತೀರಿ ಎಂದು ಹೇಳಿ. ಉದಾಹರಣೆ: ಎಲೆಕ್ಟ್ರಿಷಿಯನ್, ಪ್ಲಂಬರ್, ಡ್ರೈವರ್.`,
+    askSkill: 'ನೀವು ಯಾವ ಕೆಲಸ ಮಾಡುತ್ತೀರಿ? ಹೇಳಿ ಅಥವಾ ಕೆಳಗೆ ಒತ್ತಿ.',
+    gotSkillAskArea: (s) => `ಸರಿ: ${s}. ನೀವು ಯಾವ ಊರು ಅಥವಾ ಏರಿಯಾದಲ್ಲಿ ಕೆಲಸ ಮಾಡುತ್ತೀರಿ?`,
+    askExp: 'ನಿಮಗೆ ಎಷ್ಟು ವರ್ಷದ ಅನುಭವ ಇದೆ? ಸಂಖ್ಯೆ ಹೇಳಿ, ಉದಾಹರಣೆಗೆ 3.',
+    saved: (p) => `ನಿಮ್ಮ ಪ್ರೊಫೈಲ್ ಸೇವ್ ಆಗಿದೆ: ${p.skill}, ${p.area}, ${p.experience} ವರ್ಷ.`,
+    noJobs: 'ನಿಮ್ಮ ಪ್ರೊಫೈಲ್‌ಗೆ ಸರಿಹೊಂದುವ ಕೆಲಸ ಈಗ ಇಲ್ಲ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
+    jobsHeader: 'ನಿಮ್ಮ ಹತ್ತಿರದ ಕೆಲಸಗಳು:',
+    jobsFooter: 'ಮೊದಲ ಕೆಲಸ ಬುಕ್ ಮಾಡಲು "ಬುಕ್ 1" ಎಂದು ಹೇಳಿ ಅಥವಾ ಬಟನ್ ಒತ್ತಿ.',
+    bookNotFound: 'ಮೊದಲು "ಕೆಲಸ ತೋರಿಸು" ಎಂದು ಹೇಳಿ, ನಂತರ "ಬುಕ್ 1" ಹೇಳಿ.',
+    booked: (j) => `"${j.title}" (${j.area}) ಬುಕ್ ಆಗಿದೆ! ಮಾಲೀಕರು ಈಗ ನಿಮಗೆ ಫೋನ್ ಮಾಡಬಹುದು.`,
+    reset: 'ಸರಿ, ಮತ್ತೆ ಶುರು ಮಾಡೋಣ. ನೀವು ಯಾವ ಕೆಲಸ ಮಾಡುತ್ತೀರಿ?',
+    help: 'ಕೆಲಸ ನೋಡಲು "ಕೆಲಸ", ಬುಕ್ ಮಾಡಲು "ಬುಕ್ 1", ಅಥವಾ ಬದಲಿಸಲು "ರೀಸೆಟ್" ಎಂದು ಹೇಳಿ.',
+    navJobs: 'ಎಲ್ಲಾ ಕೆಲಸಗಳನ್ನು ತೆರೆಯುತ್ತಿದ್ದೇನೆ.',
+    navBookings: 'ನಿಮ್ಮ ಬುಕಿಂಗ್‌ಗಳನ್ನು ತೆರೆಯುತ್ತಿದ್ದೇನೆ.',
+    navProfile: 'ನಿಮ್ಮ ವರ್ಕ್ ಕಾರ್ಡ್ ತೆರೆಯುತ್ತಿದ್ದೇನೆ.',
+    navHome: 'ಹೋಮ್‌ಗೆ ಹೋಗುತ್ತಿದ್ದೇನೆ.',
+    cancelled: 'ನಿಮ್ಮ ಕೊನೆಯ ಬುಕಿಂಗ್ ರದ್ದು ಮಾಡಲಾಗಿದೆ.',
+    noBookingToCancel: 'ರದ್ದು ಮಾಡಲು ಯಾವುದೇ ಬುಕಿಂಗ್ ಇಲ್ಲ.',
+    langChanged: 'ಭಾಷೆಯನ್ನು ಕನ್ನಡಕ್ಕೆ ಬದಲಾಯಿಸಲಾಗಿದೆ.',
+    goingBack: 'ಹಿಂದಿನ ಪುಟಕ್ಕೆ ಹೋಗುತ್ತಿದ್ದೇನೆ.',
+    calling: (n) => `${n} ಅವರಿಗೆ ಕರೆ ಮಾಡುತ್ತಿದ್ದೇನೆ.`,
+    whatsapp: (n) => `${n} ಅವರಿಗೆ ವಾಟ್ಸಾಪ್ ತೆರೆಯುತ್ತಿದ್ದೇನೆ.`,
+    noEmployer: 'ಮೊದಲು ಕೆಲಸ ನೋಡಿ ಅಥವಾ ಬುಕ್ ಮಾಡಿ.',
+    updated: (k, v) => `ನಿಮ್ಮ ${k} ಅನ್ನು ${v} ಗೆ ಬದಲಾಯಿಸಲಾಗಿದೆ.`,
+  },
+};
+
+function loadDb() {
+  try {
+    const d = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    return { users: d.users || [], jobs: d.jobs || [], bookings: d.bookings || [] };
+  } catch {
+    return { users: [], jobs: [], bookings: [] };
+  }
+}
+const db = loadDb();
+function save() {
+  const tmp = `${DATA_FILE}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
+  fs.renameSync(tmp, DATA_FILE);
+}
+
+const otpStore = new Map(); // key: `${role}:${phone}` -> { otp, name, lang, expiresAt }
+const now = () => new Date().toISOString();
+const uid = () => crypto.randomUUID();
+const clean = (v, max) => String(v ?? '').trim().slice(0, max);
+const safeLang = (l) => (LANGS.includes(l) ? l : 'en');
+const t = (u) => BOT_TEXT[safeLang(u && u.lang)];
+
+function fail(status, message) {
+  const e = new Error(message);
+  e.status = status;
+  throw e;
+}
+
+function send(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(body));
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (c) => {
+      data += c;
+      if (data.length > 1e6) { req.destroy(); reject(Object.assign(new Error('Request too large'), { status: 413 })); }
+    });
+    req.on('end', () => {
+      try { resolve(data ? JSON.parse(data) : {}); }
+      catch { reject(Object.assign(new Error('Invalid JSON'), { status: 400 })); }
+    });
+    req.on('error', reject);
+  });
+}
+
+function getUser(userId, role) {
+  const u = db.users.find((x) => x.id === userId && (!role || x.role === role));
+  if (!u) fail(401, 'Please sign in again.');
+  return u;
+}
+
+function workerRating(u) {
+  const count = Number(u.ratingCount || 0);
+  const avg = count > 0 ? Number((Number(u.ratingSum || 0) / count).toFixed(1)) : 0;
+  return { rating: avg, ratingCount: count, completedJobs: Number(u.completedJobs || 0) };
+}
+
+const publicUser = (u) => ({
+  id: u.id,
+  role: u.role,
+  name: u.name,
+  phone: u.phone,
+  lang: safeLang(u.lang),
+  kycVerified: Boolean(u.kycVerified),
+  kycMethod: u.kycMethod || '',
+  ...workerRating(u),
+});
+
+function jobView(j) {
+  const e = db.users.find((u) => u.id === j.employerId);
+  const activeBookings = db.bookings.filter((b) => b.jobId === j.id && b.status !== 'rejected');
+  const slots = Math.max(1, Number(j.slots || 1));
+  return {
+    id: j.id,
+    employerId: j.employerId,
+    employerName: e ? e.name : '',
+    employerPhone: e ? e.phone : '',
+    title: j.title,
+    skill: j.skill,
+    area: j.area,
+    pay: j.pay,
+    payType: j.payType || 'day',
+    shift: j.shift || '',
+    date: j.date || '',
+    slots,
+    bookedCount: activeBookings.length,
+    status: j.status,
+    createdAt: j.createdAt,
+  };
+}
+
+function bookingView(b) {
+  const job = db.jobs.find((j) => j.id === b.jobId);
+  const w = db.users.find((u) => u.id === b.workerId);
+  const e = job ? db.users.find((u) => u.id === job.employerId) : null;
+  if (!job || !w || !e) return null;
+  return {
+    id: b.id,
+    status: b.status || 'booked',
+    rating: b.rating || null,
+    review: b.review || '',
+    createdAt: b.createdAt,
+    job: {
+      id: job.id, title: job.title, skill: job.skill, area: job.area,
+      pay: job.pay, payType: job.payType || 'day', shift: job.shift || '',
+      date: job.date || '', status: job.status,
+    },
+    worker: {
+      id: w.id, name: w.name, phone: w.phone,
+      skill: (w.profile || {}).skill || '',
+      area: (w.profile || {}).area || '',
+      experience: (w.profile || {}).experience || '',
+      ...workerRating(w),
+    },
+    employer: { name: e.name, phone: e.phone },
+  };
+}
+
+function bookJob(u, job) {
+  if (job.status !== 'open') fail(400, 'This job is already closed.');
+  if (db.bookings.some((b) => b.jobId === job.id && b.workerId === u.id && b.status !== 'rejected')) {
+    fail(409, 'You already booked this job.');
+  }
+  const slots = Math.max(1, Number(job.slots || 1));
+  const activeCount = db.bookings.filter((b) => b.jobId === job.id && b.status !== 'rejected').length;
+  if (activeCount >= slots) fail(400, 'All worker slots for this job are full.');
+  const b = { id: uid(), jobId: job.id, workerId: u.id, status: 'booked', rating: null, review: '', createdAt: now() };
+  db.bookings.push(b);
+  save();
+  return b;
+}
+
+function matchingJobs(u) {
+  const p = u.profile || {};
+  const booked = new Set(db.bookings.filter((b) => b.workerId === u.id && b.status !== 'rejected').map((b) => b.jobId));
+  const area = (p.area || '').toLowerCase().trim();
+  const knownSkill = SKILLS.includes(p.skill) && p.skill !== 'other';
+  return db.jobs.filter((j) => {
+    if (j.status !== 'open' || booked.has(j.id)) return false;
+    const slots = Math.max(1, Number(j.slots || 1));
+    const taken = db.bookings.filter((b) => b.jobId === j.id && b.status !== 'rejected').length;
+    if (taken >= slots) return false;
+    if (knownSkill && j.skill !== p.skill) return false;
+    if (area && !j.area.toLowerCase().includes(area) && !area.includes(j.area.toLowerCase())) return false;
+    return true;
+  });
+}
+
+function extractSkill(text) {
+  const lower = text.toLowerCase();
+  for (const [skill, words] of Object.entries(SKILL_KEYWORDS)) {
+    if (words.some((w) => lower.includes(w))) return skill;
+  }
+  return SKILLS.find((s) => lower.includes(s)) || '';
+}
+
+function parseBookIndex(lower) {
+  const numMatch = lower.match(/(?:book|बुक|புக்|பதிவு|ಬುಕ್)\s*#?\s*(\d+)/) || lower.match(/^(\d+)$/);
+  if (numMatch) return Number(numMatch[1]);
+  if (/(book|बुक|புக்|பதிவு|ಬುಕ್)/.test(lower)) {
+    if (/(first|pehla|pahila|ek|पहला|पहिला|முதல்|ಮೊದಲ|1)/.test(lower)) return 1;
+    if (/(second|dusra|do|दूसरा|दुसरा|இரண்ட|ಎರಡ|2)/.test(lower)) return 2;
+    if (/(third|teesra|tisra|teen|तीसरा|तिसरा|மூன்ற|ಮೂರ|3)/.test(lower)) return 3;
+    return 1;
+  }
+  return 0;
+}
+
+function detectLanguageSwitch(lower) {
+  if (/(switch|change|bol|speak|language|भाषा|மொழி|ಭಾಷೆ)/.test(lower) || /^(english|hindi|marathi|tamil|kannada|हिंदी|हिन्दी|मराठी|தமிழ்|ಕನ್ನಡ)$/.test(lower.trim())) {
+    if (/hindi|हिंदी|हिन्दी/.test(lower)) return 'hi';
+    if (/marathi|मराठी/.test(lower)) return 'mr';
+    if (/tamil|தமிழ்/.test(lower)) return 'ta';
+    if (/kannada|ಕನ್ನಡ/.test(lower)) return 'kn';
+    if (/english|अंग्रेजी/.test(lower)) return 'en';
+  }
+  return null;
+}
+
+function detectNav(lower) {
+  if (/(my booking|bookings|मेरी बुकिंग|बुकिंग्ज|பதிவுகள்|ಬುಕಿಂಗ್)/.test(lower)) return 'bookings';
+  if (/(my profile|profile|work card|प्रोफ़ाइल|प्रोफाइल|சுயவிவரம்|ಪ್ರೊಫೈಲ್)/.test(lower)) return 'profile';
+  if (/(open find work|find work|all jobs page|काम पेज|कामाचे पान|வேலை பக்கம்|ಕೆಲಸದ ಪುಟ)/.test(lower)) return 'jobs';
+  if (/(go home|home page|होम|முகப்பு|ಹೋಮ್)/.test(lower)) return 'home';
+  return null;
+}
+
+function extractOneShotProfile(text) {
+  const skill = extractSkill(text);
+  const expMatch = text.match(/(\d+)\s*(?:years?|yrs?|saal|sal|साल|वर्ष|வருட|ವರ್ಷ)/i);
+  const areaMatch = text.match(/(?:in|at|from|mein|me|मध्ये|में|ல்|ನಲ್ಲಿ)\s+([a-zA-Z\u0900-\u097F\u0B80-\u0BFF\u0C80-\u0CFF][a-zA-Z\u0900-\u097F\u0B80-\u0BFF\u0C80-\u0CFF\s]{1,35})/i);
+  const area = areaMatch ? areaMatch[1].replace(/\b(with|and|having|experience|years?|yrs?|saal|साल|वर्ष|ವರ್ಷ)\b.*/i, '').trim() : '';
+  return { skill, area, experience: expMatch ? expMatch[1] : '' };
+}
+
+function findContactEmployer(u) {
+  const latestBooking = [...db.bookings].reverse().find((b) => b.workerId === u.id && b.status !== 'rejected');
+  if (latestBooking) {
+    const bv = bookingView(latestBooking);
+    if (bv) return { name: bv.employer.name, phone: bv.employer.phone, jobTitle: bv.job.title };
+  }
+  const firstJob = db.jobs.find((j) => j.id === (u.lastJobs || [])[0]) || matchingJobs(u)[0];
+  if (firstJob) {
+    const emp = db.users.find((x) => x.id === firstJob.employerId);
+    if (emp) return { name: emp.name, phone: emp.phone, jobTitle: firstJob.title };
+  }
+  return null;
+}
+
+function botReply(u, text) {
+  const lower = text.toLowerCase().trim();
+  const p = u.profile || (u.profile = { skill: '', area: '', experience: '' });
+  const msg = t(u);
+
+  const newLang = detectLanguageSwitch(lower);
+  if (newLang) {
+    u.lang = newLang;
+    return { reply: BOT_TEXT[newLang].langChanged, action: { type: 'set_lang', lang: newLang } };
+  }
+
+  if (/^(back|go back|पीछे|वापस|मागे|பின்செல்|ಹಿಂದೆ)$/i.test(lower) || /(go back|previous page|पीछे जाओ|वापस जाओ|मागे जा|ಹಿಂದೆ ಹೋಗು)/.test(lower)) {
+    return { reply: msg.goingBack, action: { type: 'back' } };
+  }
+
+  if (/^(reset|start over|रीसेट|पुन्हा|மீண்டும்|ರೀಸೆಟ್)$/i.test(lower) || /(change profile|reset profile|प्रोफ़ाइल बदल|प्रोफाइल बदल)/.test(lower)) {
+    u.profile = { skill: '', area: '', experience: '' };
+    u.chatStep = 'skill';
+    return { reply: msg.reset };
+  }
+
+  if (/(cancel booking|बुकिंग रद्द|रद्द करा|ரத்து|ರದ್ದು)/.test(lower)) {
+    const active = [...db.bookings].reverse().find((b) => b.workerId === u.id && b.status === 'booked');
+    if (!active) return { reply: msg.noBookingToCancel };
+    const idx = db.bookings.indexOf(active);
+    db.bookings.splice(idx, 1);
+    return { reply: msg.cancelled, action: { type: 'cancelled', bookingId: active.id } };
+  }
+
+  if (/(whatsapp|व्हाट्सएप|व्हाट्सअॅप|வாட்ஸ்அப்|ವಾಟ್ಸಾಪ್)/.test(lower)) {
+    const emp = findContactEmployer(u);
+    if (!emp) return { reply: msg.noEmployer };
+    return { reply: msg.whatsapp(emp.name), action: { type: 'whatsapp', phone: emp.phone, name: emp.name, jobTitle: emp.jobTitle } };
+  }
+
+  if (/(call employer|call owner|call|phone|कॉल|फोन|அழை|ಕರೆ)/.test(lower)) {
+    const emp = findContactEmployer(u);
+    if (!emp) return { reply: msg.noEmployer };
+    return { reply: msg.calling(emp.name), action: { type: 'call', phone: emp.phone, name: emp.name } };
+  }
+
+  const nav = detectNav(lower);
+  if (nav && u.chatStep === 'done') {
+    const navKey = { jobs: 'navJobs', bookings: 'navBookings', profile: 'navProfile', home: 'navHome' }[nav];
+    return { reply: msg[navKey], action: { type: 'navigate', tab: nav } };
+  }
+
+  // Update individual profile fields anytime by voice once profile exists
+  if (u.chatStep === 'done') {
+    const areaUp = text.match(/(?:change\s+(?:area|city)\s+to|my\s+(?:area|city)\s+is|area|city|शहर|इलाका)\s+([a-zA-Z\u0900-\u097F\u0B80-\u0BFF\u0C80-\u0CFF][a-zA-Z\u0900-\u097F\u0B80-\u0BFF\u0C80-\u0CFF\s]{1,40})/i);
+    if (areaUp && !/(jobs?|work|काम|வேலை|ಕೆಲಸ)/i.test(lower)) {
+      p.area = clean(areaUp[1], 80);
+      return { reply: msg.updated('area', p.area) };
+    }
+    const skillUp = /(change\s+(?:work|skill)|my\s+(?:work|skill)\s+is|i\s+am\s+(?:a|an)?)/i.test(lower) ? extractSkill(text) : '';
+    if (skillUp) {
+      p.skill = skillUp;
+      return { reply: msg.updated('skill', p.skill) };
+    }
+  }
+
+  // One-shot profile building if user says skill + area (+ optional experience) in one sentence
+  if (u.chatStep !== 'done') {
+    const oneShot = extractOneShotProfile(text);
+    if (oneShot.skill && oneShot.area && u.chatStep === 'skill') {
+      p.skill = oneShot.skill;
+      p.area = clean(oneShot.area, 80);
+      p.experience = oneShot.experience || '1';
+      u.chatStep = 'done';
+      const list = matchingJobs(u).slice(0, 5);
+      u.lastJobs = list.map((j) => j.id);
+      const jobsPart = list.length
+        ? `\n\n${msg.jobsHeader}\n` + list.map((j, i) => `${i + 1}. ${j.title}, ${j.area}, ${j.pay}`).join('\n') + `\n${msg.jobsFooter}`
+        : `\n\n${msg.noJobs}`;
+      return { reply: msg.saved(p) + jobsPart };
+    }
+  }
+
+  if (u.chatStep === 'skill') {
+    const matched = extractSkill(text);
+    p.skill = matched || clean(text, 40);
+    u.chatStep = 'area';
+    return { reply: msg.gotSkillAskArea(p.skill) };
+  }
+  if (u.chatStep === 'area') {
+    p.area = clean(text, 80);
+    u.chatStep = 'experience';
+    return { reply: msg.askExp };
+  }
+  if (u.chatStep === 'experience') {
+    const n = text.match(/\d+/);
+    p.experience = n ? n[0].slice(0, 3) : '0';
+    u.chatStep = 'done';
+    const list = matchingJobs(u).slice(0, 5);
+    u.lastJobs = list.map((j) => j.id);
+    const jobsPart = list.length
+      ? `\n\n${msg.jobsHeader}\n` + list.map((j, i) => `${i + 1}. ${j.title}, ${j.area}, ${j.pay}`).join('\n') + `\n${msg.jobsFooter}`
+      : `\n\n${msg.noJobs}`;
+    return { reply: msg.saved(p) + jobsPart };
+  }
+
+  const bookIdx = parseBookIndex(lower);
+  if (bookIdx > 0) {
+    if (!u.lastJobs || !u.lastJobs.length) {
+      u.lastJobs = matchingJobs(u).slice(0, 5).map((j) => j.id);
+    }
+    const job = db.jobs.find((j) => j.id === (u.lastJobs || [])[bookIdx - 1]);
+    if (!job) return { reply: msg.bookNotFound };
+    try {
+      const booking = bookJob(u, job);
+      return { reply: msg.booked(job), action: { type: 'booked', booking: bookingView(booking) } };
+    } catch (err) {
+      return { reply: err.message };
+    }
+  }
+
+  const spokenSkill = extractSkill(text);
+  const spokenAreaMatch = text.match(/(?:in|at|near|mein|me|मध्ये|में|ல்|ನಲ್ಲಿ)\s+([a-zA-Z\u0900-\u097F\u0B80-\u0BFF\u0C80-\u0CFF][a-zA-Z\u0900-\u097F\u0B80-\u0BFF\u0C80-\u0CFF\s]{1,35})/i);
+  const spokenArea = spokenAreaMatch ? spokenAreaMatch[1].trim() : '';
+
+  if (/(jobs?|work|kaam|kam|काम|कामे|வேலை|ಕೆಲಸ)/.test(lower) || spokenSkill) {
+    let list;
+    if (spokenSkill || spokenArea) {
+      const booked = new Set(db.bookings.filter((b) => b.workerId === u.id && b.status !== 'rejected').map((b) => b.jobId));
+      list = db.jobs.filter((j) => j.status === 'open' && !booked.has(j.id)
+        && (!spokenSkill || j.skill === spokenSkill)
+        && (!spokenArea || j.area.toLowerCase().includes(spokenArea.toLowerCase()))).slice(0, 5);
+    } else {
+      list = matchingJobs(u).slice(0, 5);
+    }
+    u.lastJobs = list.map((j) => j.id);
+    const filterAction = (spokenSkill || spokenArea) ? { type: 'filter_jobs', skill: spokenSkill, area: spokenArea } : undefined;
+    if (!list.length) return { reply: msg.noJobs, action: filterAction };
+    return {
+      reply: `${msg.jobsHeader}\n` + list.map((j, i) => `${i + 1}. ${j.title}, ${j.area}, ${j.pay}`).join('\n') + `\n\n${msg.jobsFooter}`,
+      action: filterAction,
+    };
+  }
+
+  return { reply: msg.help };
+}
+
+const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
+const KOALA_KEY = process.env.HEYKOALA_API_KEY || '';
+
+async function askAI(u) {
+  if (!GEMINI_KEY) return null;
+  const langName = { en: 'English', hi: 'Hindi', mr: 'Marathi', ta: 'Tamil', kn: 'Kannada' }[safeLang(u.lang)];
+  const jobs = matchingJobs(u).slice(0, 5).map((j) => `${j.title} | ${j.skill} | ${j.area} | ${j.pay}`).join('\n') || 'none';
+  const system = `You are the KaryaSaathi voice helper for local illiterate or low-literate workers. Reply in ${langName} using very simple, warm words in at most 2-3 short sentences. Worker profile: ${JSON.stringify(u.profile)}. Matching open jobs:\n${jobs}\nNever invent jobs. Tell them they can say "jobs" or "book 1".`;
+  const contents = (u.messages || []).slice(-10).map((m) => ({ role: m.from === 'me' ? 'user' : 'model', parts: [{ text: m.text }] }));
+  while (contents.length && contents[0].role !== 'user') contents.shift();
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_KEY },
+      body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) throw new Error(`AI status ${res.status}`);
+    const data = await res.json();
+    const out = ((data.candidates || [])[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
+    return out || null;
+  } catch (err) {
+    console.error('AI error:', err.message);
+    return null;
+  }
+}
+
+function upsertUser({ role, name, phone, lang }) {
+  let u = db.users.find((x) => x.role === role && x.phone === phone);
+  if (!u) {
+    const chosenLang = safeLang(lang);
+    u = {
+      id: uid(), role, name, phone, lang: chosenLang,
+      kycVerified: false, kycMethod: '',
+      ratingSum: 0, ratingCount: 0, completedJobs: 0, createdAt: now(),
+    };
+    if (role === 'worker') {
+      u.chatStep = 'skill';
+      u.profile = { skill: '', area: '', experience: '' };
+      u.lastJobs = [];
+      u.messages = [{ from: 'bot', text: BOT_TEXT[chosenLang].welcome(name), at: now() }];
+    }
+    db.users.push(u);
+    save();
+  } else if (lang && LANGS.includes(lang) && u.lang !== lang) {
+    u.lang = lang;
+    save();
+  }
+  return u;
+}
+
+async function synthesizeSpeech(res, text, langCode) {
+  if (!KOALA_KEY) fail(503, 'Voice is not set up.');
+  const bcp47 = LANG_BCP47[safeLang(langCode)] || 'en-IN';
+  let up;
+  try {
+    up = await fetch('https://worker.heykoala.ai/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': KOALA_KEY },
+      body: JSON.stringify({ provider: 'sarvam', model: 'bulbul:v3', voice: 'shubh', text, language: bcp47 }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch { fail(502, 'Voice service is busy. Please try again.'); }
+  if (!up.ok) fail(502, 'Voice service is busy. Please try again.');
+  res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+  res.end(Buffer.from(await up.arrayBuffer()));
+}
+
+const TOOL_SECRET = process.env.TOOL_SECRET || crypto.randomBytes(16).toString('hex');
+const sseClients = new Map(); // userId -> Set<ServerResponse>
+
+function pushUiEvent(userId, event) {
+  const set = sseClients.get(userId);
+  if (!set) return;
+  const payload = `data: ${JSON.stringify(event)}\n\n`;
+  for (const res of set) {
+    try { res.write(payload); } catch {}
+  }
+}
+
+function detectPublicBase(req) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, '');
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  if (proto === 'https' && host && !/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) {
+    return `https://${host}`;
+  }
+  return '';
+}
+
+function verifyToolSecret(req) {
+  if (req.headers['x-tool-secret'] !== TOOL_SECRET) fail(401, 'Unauthorized tool call.');
+}
+
+function buildFirstMessage(u, nearby) {
+  const wLang = safeLang(u.lang);
+  const p = u.profile || {};
+  const top = nearby[0];
+  if (wLang === 'hi') {
+    if (top) return `नमस्ते ${u.name}! कार्यसाथी में स्वागत है। आपके लिए ${top.area} में "${top.title}" का काम है, ${top.pay}। क्या मैं यह काम बुक कर दूँ, या और काम बताऊँ?`;
+    if (p.skill && p.area) return `नमस्ते ${u.name}! कार्यसाथी में स्वागत है। आप काम देखने, प्रोफ़ाइल बदलने या मदद के लिए बोल सकते हैं।`;
+    return `नमस्ते ${u.name}! कार्यसाथी में स्वागत है। बताइए आप क्या काम करते हैं और किस इलाके में काम चाहिए?`;
+  }
+  if (wLang === 'mr') {
+    if (top) return `नमस्कार ${u.name}! कार्यसाथी मध्ये स्वागत आहे. तुमच्यासाठी ${top.area} मध्ये "${top.title}" हे काम आहे, ${top.pay}. हे काम बुक करू का?`;
+    return `नमस्कार ${u.name}! कार्यसाथी मध्ये स्वागत आहे. तुम्ही काय काम करता आणि कोणत्या भागात काम हवे आहे ते सांगा.`;
+  }
+  if (wLang === 'ta') {
+    if (top) return `வணக்கம் ${u.name}! கார்யசாதிக்கு வரவேற்கிறோம். ${top.area} பகுதியில் "${top.title}" வேலை உள்ளது, ${top.pay}. இதை புக் செய்யவா?`;
+    return `வணக்கம் ${u.name}! கார்யசாதிக்கு வரவேற்கிறோம். நீங்கள் என்ன வேலை செய்கிறீர்கள், எந்த ஊர் என்று சொல்லுங்கள்.`;
+  }
+  if (wLang === 'kn') {
+    if (top) return `ನಮಸ್ಕಾರ ${u.name}! ಕಾರ್ಯಸಾಥಿಗೆ ಸ್ವಾಗತ. ನಿಮ್ಮ ಹತ್ತಿರದ ${top.area} ನಲ್ಲಿ "${top.title}" ಕೆಲಸ ಇದೆ, ${top.pay}. ಇದನ್ನು ಬುಕ್ ಮಾಡಲಾ?`;
+    return `ನಮಸ್ಕಾರ ${u.name}! ಕಾರ್ಯಸಾಥಿಗೆ ಸ್ವಾಗತ. ನೀವು ಯಾವ ಕೆಲಸ ಮಾಡುತ್ತೀರಿ ಮತ್ತು ಯಾವ ಊರಿನಲ್ಲಿ ಕೆಲಸ ಬೇಕು ಎಂದು ಹೇಳಿ.`;
+  }
+  if (top) return `Namaste ${u.name}! Welcome to KaryaSaathi. You have a job proposal in ${top.area}: ${top.title} for ${top.pay} per ${top.payType || 'day'}. Would you like me to book it for you or check more jobs?`;
+  if (p.skill && p.area) return `Namaste ${u.name}! Welcome back to KaryaSaathi. Ask me to find jobs, check your bookings, or open any page.`;
+  return `Namaste ${u.name}! Welcome to KaryaSaathi. Tell me what work you do and which city or area you work in, and I will set up your profile.`;
+}
+
+function buildHeyKoalaConfig(u, baseUrl) {
+  const wLang = safeLang(u.lang);
+  const nearby = matchingJobs(u).slice(0, 5).map(jobView);
+  const bookings = db.bookings.filter((b) => b.workerId === u.id).map(bookingView).filter(Boolean);
+  const headers = { 'x-tool-secret': TOOL_SECRET };
+
+  const systemPrompt = [
+    `You are KaryaSaathi, a friendly voice-first AI assistant (like Jarvis) for local low-literate workers in India.`,
+    `Worker: name=${u.name}, id=${u.id}, language=${wLang}, profile=${JSON.stringify(u.profile || {})}.`,
+    `Matching open jobs near worker right now: ${JSON.stringify(nearby)}.`,
+    `Worker's current bookings: ${JSON.stringify(bookings.map((b) => ({ bookingId: b.id, title: b.job.title, area: b.job.area, status: b.status, employer: b.employer.name })))}.`,
+    `Rules:`,
+    `1. Speak in very simple, warm, short sentences in the worker's language (match whatever language they speak: English, Hindi, Marathi, Tamil, or Kannada).`,
+    `2. You have real tools (your hands and legs) to do EVERYTHING a user can do manually:`,
+    `   - Use update_profile whenever they tell you their skill, city/area, or years of experience.`,
+    `   - Use search_jobs when they ask for work or filter by skill/area (this also opens and filters Find Work on their screen!).`,
+    `   - Use book_job when they confirm booking a job (always pass their userId="${u.id}" and the exact jobId).`,
+    `   - Use cancel_booking if they want to cancel a booking.`,
+    `   - Use get_my_status to check latest profile, jobs, or bookings.`,
+    `   - Use ui_control to open pages (home, jobs, bookings, profile), go back, call employer, open WhatsApp, switch language, or toggle dark mode.`,
+    `3. Never invent jobs or fake IDs. Always pass userId="${u.id}" to tools.`,
+  ].join('\n');
+
+  return {
+    system_prompt: systemPrompt,
+    model_type: 'standard',
+    first_message: buildFirstMessage(u, nearby),
+    uninterruptible_greeting: false,
+    stt_config: {
+      provider: 'sarvam',
+      config: { model: 'saaras:v3', language: 'unknown' },
+    },
+    llm_config: {
+      provider: 'inference',
+      config: { model: 'gemini-3.1-flash-lite', temperature: 0.4 },
+    },
+    tts_config: {
+      provider: 'sarvam',
+      config: { model: 'bulbul:v3', target_language_code: LANG_BCP47[wLang] || 'en-IN', speaker: 'shubh' },
+    },
+    vad_config: {
+      min_silence_duration: 0.55,
+      activation_threshold: 0.5,
+      min_speech_duration: 0.05,
+      prefix_padding_duration: 0.5,
+      min_endpointing_delay: 0.3,
+      max_endpointing_delay: 1.5,
+      min_interruption_duration: 0.5,
+      min_interruption_words: 0,
+      resume_false_interruption: true,
+      false_interruption_timeout: 0.9,
+    },
+    tools: [
+      {
+        name: 'get_my_status',
+        description: 'Get the worker profile, matching nearby jobs, and current bookings.',
+        method: 'GET',
+        url: `${baseUrl}/api/heykoala/tools/status`,
+        headers,
+        parameters: [
+          { name: 'userId', type: 'string', description: 'Worker userId', required: true, location: 'query' },
+        ],
+      },
+      {
+        name: 'update_profile',
+        description: 'Save or update the worker profile (skill, area/city, years of experience).',
+        method: 'POST',
+        url: `${baseUrl}/api/heykoala/tools/profile`,
+        headers,
+        parameters: [
+          { name: 'userId', type: 'string', description: 'Worker userId', required: true, location: 'body' },
+          { name: 'skill', type: 'string', description: 'Skill name (electrician, plumber, carpenter, painter, driver, cook, mason, tailor, cleaner, mechanic, gardener, other)', required: false, location: 'body' },
+          { name: 'area', type: 'string', description: 'City or local area', required: false, location: 'body' },
+          { name: 'experience', type: 'string', description: 'Years of experience as a number string, e.g. 3', required: false, location: 'body' },
+        ],
+      },
+      {
+        name: 'search_jobs',
+        description: 'Search open local jobs by skill and/or area, and show them on the worker screen.',
+        method: 'GET',
+        url: `${baseUrl}/api/heykoala/tools/jobs`,
+        headers,
+        parameters: [
+          { name: 'userId', type: 'string', description: 'Worker userId', required: true, location: 'query' },
+          { name: 'skill', type: 'string', description: 'Optional skill filter', required: false, location: 'query' },
+          { name: 'area', type: 'string', description: 'Optional area/city filter', required: false, location: 'query' },
+        ],
+      },
+      {
+        name: 'book_job',
+        description: 'Book an open job for the worker once they confirm.',
+        method: 'POST',
+        url: `${baseUrl}/api/heykoala/tools/book`,
+        headers,
+        parameters: [
+          { name: 'userId', type: 'string', description: 'Worker userId', required: true, location: 'body' },
+          { name: 'jobId', type: 'string', description: 'Exact ID of the job to book', required: true, location: 'body' },
+        ],
+      },
+      {
+        name: 'cancel_booking',
+        description: 'Cancel a worker booking.',
+        method: 'POST',
+        url: `${baseUrl}/api/heykoala/tools/cancel`,
+        headers,
+        parameters: [
+          { name: 'userId', type: 'string', description: 'Worker userId', required: true, location: 'body' },
+          { name: 'bookingId', type: 'string', description: 'Optional bookingId; if omitted, cancels the latest active booking', required: false, location: 'body' },
+        ],
+      },
+      {
+        name: 'ui_control',
+        description: 'Control the app screen for the worker: open a tab, go back, call employer, open WhatsApp, change language, or toggle dark mode.',
+        method: 'POST',
+        url: `${baseUrl}/api/heykoala/tools/ui`,
+        headers,
+        parameters: [
+          { name: 'userId', type: 'string', description: 'Worker userId', required: true, location: 'body' },
+          { name: 'action', type: 'string', description: 'UI action to perform', required: true, enum: ['navigate', 'back', 'call_employer', 'whatsapp_employer', 'set_language', 'toggle_theme'], location: 'body' },
+          { name: 'tab', type: 'string', description: 'Target tab when action=navigate', required: false, enum: ['home', 'jobs', 'bookings', 'profile'], location: 'body' },
+          { name: 'lang', type: 'string', description: 'Target language when action=set_language', required: false, enum: ['en', 'hi', 'mr', 'ta', 'kn'], location: 'body' },
+        ],
+      },
+    ],
+  };
+}
+
+async function handleApi(req, res, url) {
+  const p = url.pathname;
+  const m = req.method;
+
+  // Demo 4-digit OTP flow
+  if (m === 'POST' && p === '/api/auth/request-otp') {
+    const b = await readBody(req);
+    const role = b.role;
+    const phone = String(b.phone || '').replace(/\D/g, '');
+    const existing = db.users.find((x) => x.role === role && x.phone === phone);
+    const name = clean(b.name, 80) || (existing ? existing.name : '');
+    const lang = safeLang(b.lang);
+    if (!['worker', 'employer'].includes(role)) fail(400, 'Choose worker or employer.');
+    if (!name) fail(400, 'Please enter your name.');
+    if (phone.length < 7) fail(400, 'Please enter a valid mobile number.');
+    const otp = String(crypto.randomInt(1000, 10000));
+    otpStore.set(`${role}:${phone}`, { otp, name, lang, expiresAt: Date.now() + 5 * 60 * 1000 });
+    return send(res, 200, { ok: true, demoOtp: otp, isNewUser: !existing });
+  }
+
+  if (m === 'POST' && p === '/api/auth/verify-otp') {
+    const b = await readBody(req);
+    const role = b.role;
+    const phone = String(b.phone || '').replace(/\D/g, '');
+    const otp = clean(b.otp, 6);
+    const rec = otpStore.get(`${role}:${phone}`);
+    if (!rec || Date.now() > rec.expiresAt) fail(401, 'OTP expired. Request a new code.');
+    if (rec.otp !== otp) fail(401, 'Wrong 4-digit OTP. Please try again.');
+    otpStore.delete(`${role}:${phone}`);
+    const u = upsertUser({ role, name: clean(b.name, 80) || rec.name, phone, lang: b.lang || rec.lang });
+    u.kycVerified = true;
+    u.kycMethod = b.method === 'voice' ? 'voice' : 'manual';
+    save();
+    return send(res, 200, publicUser(u));
+  }
+
+  // Pre-login Voice KYC TTS (capped to short prompts)
+  if (m === 'POST' && p === '/api/auth/tts') {
+    const b = await readBody(req);
+    const text = clean(b.text, 300);
+    if (!text) fail(400, 'Nothing to read.');
+    return await synthesizeSpeech(res, text, b.lang);
+  }
+
+  // Direct login (kept for fast demo buttons & automated tests)
+  if (m === 'POST' && p === '/api/login') {
+    const b = await readBody(req);
+    const role = b.role;
+    const name = clean(b.name, 80);
+    const phone = String(b.phone || '').replace(/\D/g, '');
+    if (!['worker', 'employer'].includes(role)) fail(400, 'Choose worker or employer.');
+    if (!name) fail(400, 'Please enter your name.');
+    if (phone.length < 7) fail(400, 'Please enter a valid mobile number.');
+    const u = upsertUser({ role, name, phone, lang: b.lang });
+    return send(res, 200, publicUser(u));
+  }
+
+  if (m === 'PUT' && p === '/api/user/lang') {
+    const b = await readBody(req);
+    const u = getUser(b.userId);
+    u.lang = safeLang(b.lang);
+    save();
+    return send(res, 200, { lang: u.lang });
+  }
+
+  if (m === 'POST' && p === '/api/chat') {
+    const b = await readBody(req);
+    const u = getUser(b.userId, 'worker');
+    if (b.lang && LANGS.includes(b.lang)) u.lang = b.lang;
+    const text = clean(b.message, 500);
+    if (!text) fail(400, 'Please type or speak a message.');
+    u.messages.push({ from: 'me', text, at: now() });
+    const rule = botReply(u, text);
+    const isCommand = rule.action || /^(jobs|work|reset|book\s+\d+|बुक|काम|कामे|வேலை|ಕೆಲಸ|ಬುಕ್)/i.test(text) || u.chatStep !== 'done';
+    let reply = rule.reply;
+    if (!isCommand && u.chatStep === 'done' && rule.reply === t(u).help) {
+      const ai = await askAI(u);
+      if (ai) reply = ai;
+    }
+    u.messages.push({ from: 'bot', text: reply, at: now() });
+    save();
+    return send(res, 200, { reply, action: rule.action || null, profile: u.profile, chatStep: u.chatStep });
+  }
+
+  if (m === 'GET' && p === '/api/messages') {
+    const u = getUser(url.searchParams.get('userId'), 'worker');
+    return send(res, 200, { messages: u.messages });
+  }
+
+  if (m === 'GET' && p === '/api/jobs') {
+    const area = (url.searchParams.get('area') || '').toLowerCase().trim();
+    const skill = url.searchParams.get('skill') || '';
+    const me = url.searchParams.get('userId');
+    const mine = new Set(db.bookings.filter((b) => b.workerId === me && b.status !== 'rejected').map((b) => b.jobId));
+    const jobs = db.jobs
+      .filter((j) => {
+        if (j.status !== 'open') return false;
+        if (area && !j.area.toLowerCase().includes(area) && !j.title.toLowerCase().includes(area)) return false;
+        if (skill && j.skill !== skill) return false;
+        return true;
+      })
+      .map((j) => ({ ...jobView(j), booked: mine.has(j.id) }));
+    return send(res, 200, { jobs });
+  }
+
+  if (m === 'POST' && p === '/api/jobs') {
+    const b = await readBody(req);
+    const u = getUser(b.userId, 'employer');
+    const slotsNum = Math.min(20, Math.max(1, Number(b.slots) || 1));
+    const job = {
+      id: uid(), employerId: u.id,
+      title: clean(b.title, 100),
+      skill: clean(b.skill, 30) || 'other',
+      area: clean(b.area, 80),
+      pay: clean(b.pay, 60),
+      payType: ['day', 'hour', 'fixed'].includes(b.payType) ? b.payType : 'day',
+      shift: clean(b.shift, 40),
+      date: clean(b.date, 60),
+      slots: slotsNum,
+      status: 'open',
+      createdAt: now(),
+    };
+    if (!job.title || !job.area || !job.pay) fail(400, 'Please fill job title, area and pay.');
+    db.jobs.push(job);
+    save();
+    return send(res, 201, jobView(job));
+  }
+
+  if (m === 'GET' && p === '/api/jobs/mine') {
+    const u = getUser(url.searchParams.get('userId'), 'employer');
+    const jobs = db.jobs.filter((j) => j.employerId === u.id).map((j) => ({
+      ...jobView(j),
+      workers: db.bookings.filter((b) => b.jobId === j.id).map((b) => {
+        const w = db.users.find((x) => x.id === b.workerId);
+        if (!w) return null;
+        return {
+          bookingId: b.id,
+          status: b.status || 'booked',
+          rating: b.rating || null,
+          name: w.name,
+          phone: w.phone,
+          skill: (w.profile || {}).skill || '',
+          ...workerRating(w),
+        };
+      }).filter(Boolean),
+    }));
+    return send(res, 200, { jobs });
+  }
+
+  const close = p.match(/^\/api\/jobs\/([^/]+)\/close$/);
+  if (m === 'POST' && close) {
+    const b = await readBody(req);
+    const u = getUser(b.userId, 'employer');
+    const job = db.jobs.find((j) => j.id === close[1]);
+    if (!job) fail(404, 'Job not found.');
+    if (job.employerId !== u.id) fail(403, 'You can only close your own jobs.');
+    job.status = 'closed';
+    save();
+    return send(res, 200, jobView(job));
+  }
+
+  if (m === 'POST' && p === '/api/bookings') {
+    const b = await readBody(req);
+    const u = getUser(b.userId, 'worker');
+    const job = db.jobs.find((j) => j.id === b.jobId);
+    if (!job) fail(404, 'Job not found.');
+    const booking = bookJob(u, job);
+    return send(res, 201, bookingView(booking));
+  }
+
+  if (m === 'GET' && p === '/api/bookings') {
+    const u = getUser(url.searchParams.get('userId'));
+    const list = u.role === 'worker'
+      ? db.bookings.filter((b) => b.workerId === u.id)
+      : db.bookings.filter((b) => { const j = db.jobs.find((x) => x.id === b.jobId); return j && j.employerId === u.id; });
+    return send(res, 200, { bookings: list.map(bookingView).filter(Boolean) });
+  }
+
+  // Employer updates booking status (accepted / rejected / completed + star rating)
+  const bStatus = p.match(/^\/api\/bookings\/([^/]+)\/status$/);
+  if (m === 'POST' && bStatus) {
+    const b = await readBody(req);
+    const u = getUser(b.userId, 'employer');
+    const booking = db.bookings.find((x) => x.id === bStatus[1]);
+    if (!booking) fail(404, 'Booking not found.');
+    const job = db.jobs.find((j) => j.id === booking.jobId);
+    if (!job || job.employerId !== u.id) fail(403, 'You can only manage bookings for your own jobs.');
+    const next = b.status;
+    if (!['accepted', 'rejected', 'completed'].includes(next)) fail(400, 'Invalid booking status.');
+    const prev = booking.status || 'booked';
+    booking.status = next;
+    if (next === 'completed') {
+      const worker = db.users.find((x) => x.id === booking.workerId);
+      if (worker && prev !== 'completed') {
+        worker.completedJobs = Number(worker.completedJobs || 0) + 1;
+      }
+      const stars = Number(b.rating);
+      if (worker && stars >= 1 && stars <= 5 && !booking.rating) {
+        booking.rating = Math.round(stars);
+        booking.review = clean(b.review, 200);
+        worker.ratingSum = Number(worker.ratingSum || 0) + booking.rating;
+        worker.ratingCount = Number(worker.ratingCount || 0) + 1;
+      }
+    }
+    save();
+    return send(res, 200, bookingView(booking));
+  }
+
+  // Worker cancels own booking.
+  const cancel = p.match(/^\/api\/bookings\/([^/]+)$/);
+  if (m === 'DELETE' && cancel) {
+    const u = getUser(url.searchParams.get('userId'), 'worker');
+    const i = db.bookings.findIndex((b) => b.id === cancel[1] && b.workerId === u.id);
+    if (i < 0) fail(404, 'Booking not found.');
+    if (db.bookings[i].status === 'completed') fail(400, 'Completed jobs cannot be cancelled.');
+    db.bookings.splice(i, 1);
+    save();
+    return send(res, 200, { ok: true });
+  }
+
+  if (m === 'PUT' && p === '/api/profile') {
+    const b = await readBody(req);
+    const u = getUser(b.userId, 'worker');
+    const expMatch = String(b.experience ?? '').match(/\d+/);
+    u.profile = {
+      skill: clean(b.skill, 40),
+      area: clean(b.area, 80),
+      experience: expMatch ? expMatch[0].slice(0, 3) : '',
+    };
+    if (u.profile.skill && u.profile.area) u.chatStep = 'done';
+    save();
+    return send(res, 200, { profile: u.profile });
+  }
+
+  if (m === 'GET' && p === '/api/workers') {
+    getUser(url.searchParams.get('userId'), 'employer');
+    const skill = url.searchParams.get('skill') || '';
+    const area = (url.searchParams.get('area') || '').toLowerCase().trim();
+    const workers = db.users
+      .filter((u) => u.role === 'worker' && u.profile && u.profile.skill)
+      .filter((u) => (!skill || u.profile.skill === skill) && (!area || (u.profile.area || '').toLowerCase().includes(area)))
+      .map((u) => ({
+        id: u.id, name: u.name, phone: u.phone,
+        skill: u.profile.skill, area: u.profile.area, experience: u.profile.experience,
+        ...workerRating(u),
+      }));
+    return send(res, 200, { workers });
+  }
+
+  if (m === 'GET' && p === '/api/dashboard') {
+    const u = getUser(url.searchParams.get('userId'));
+    if (u.role === 'worker') {
+      const pr = u.profile || { skill: '', area: '', experience: '' };
+      const bookings = db.bookings.filter((b) => b.workerId === u.id).map(bookingView).filter(Boolean);
+      const nearby = matchingJobs(u).map(jobView);
+      const filled = [pr.skill, pr.area, pr.experience].filter(Boolean).length;
+      return send(res, 200, {
+        profile: pr,
+        user: publicUser(u),
+        stats: { complete: Math.round((filled / 3) * 100), nearby: nearby.length, bookings: bookings.length },
+        nearby: nearby.slice(0, 6),
+        bookings,
+      });
+    }
+    const mine = db.jobs.filter((j) => j.employerId === u.id);
+    const ids = new Set(mine.map((j) => j.id));
+    const bookings = db.bookings.filter((b) => ids.has(b.jobId)).map(bookingView).filter(Boolean);
+    return send(res, 200, {
+      user: publicUser(u),
+      stats: { open: mine.filter((j) => j.status === 'open').length, total: mine.length, bookings: bookings.length },
+      jobs: mine.map(jobView),
+      bookings,
+    });
+  }
+
+
+// Voice out: HeyKoala TTS (Sarvam bulbul:v3 for en-IN, hi-IN, mr-IN, ta-IN, kn-IN).
+  if (m === 'POST' && p === '/api/tts') {
+    const b = await readBody(req);
+    const u = getUser(b.userId);
+    const text = clean(b.text, 500);
+    if (!text) fail(400, 'Nothing to read.');
+    return await synthesizeSpeech(res, text, b.lang || u.lang);
+  }
+
+  // Server-Sent Events stream for real-time Jarvis UI updates
+  if (m === 'GET' && p === '/api/events') {
+    const u = getUser(url.searchParams.get('userId'));
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    });
+    res.write(': connected\n\n');
+    let set = sseClients.get(u.id);
+    if (!set) { set = new Set(); sseClients.set(u.id, set); }
+    set.add(res);
+    const keepAlive = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 25000);
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      set.delete(res);
+      if (set.size === 0) sseClients.delete(u.id);
+    });
+    return;
+  }
+
+  // HeyKoala Live WebCall token endpoint (used when server has a public HTTPS URL)
+  if (m === 'POST' && p === '/api/heykoala/token') {
+    const b = await readBody(req);
+    const u = getUser(b.userId, 'worker');
+    if (b.lang && LANGS.includes(b.lang)) { u.lang = b.lang; save(); }
+    if (!KOALA_KEY) return send(res, 200, { available: false, reason: 'api_key_missing' });
+    const publicBase = detectPublicBase(req);
+    if (!publicBase) return send(res, 200, { available: false, reason: 'public_url_required' });
+    try {
+      const up = await fetch('https://worker.heykoala.ai/webCall', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': KOALA_KEY },
+        body: JSON.stringify({
+          participant_name: u.name,
+          participant_identity: u.id,
+          webhook_url: `${publicBase}/api/heykoala/webhook`,
+          metadata: { userId: u.id, lang: safeLang(u.lang), publicBase },
+          noise_cancellation: true,
+          noise_cancellation_provider: 'krisp_viva',
+          noise_cancellation_level: 75,
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!up.ok) return send(res, 200, { available: false, reason: `upstream_${up.status}` });
+      const data = await up.json();
+      return send(res, 200, { available: true, ...data });
+    } catch {
+      return send(res, 200, { available: false, reason: 'network_error' });
+    }
+  }
+
+  // HeyKoala agent config webhook (called by HeyKoala LiveKit agent)
+  if (m === 'POST' && p === '/api/heykoala/webhook') {
+    const b = await readBody(req);
+    const meta = b.metadata || {};
+    const u = db.users.find((x) => x.id === meta.userId) || {
+      id: meta.userId || 'guest', name: 'Worker', lang: safeLang(meta.lang), profile: {},
+    };
+    const baseUrl = meta.publicBase || detectPublicBase(req) || `http://127.0.0.1:${PORT}`;
+    return send(res, 200, buildHeyKoalaConfig(u, baseUrl));
+  }
+
+  // HeyKoala LLM Tools ("hands and legs")
+  if (m === 'GET' && p === '/api/heykoala/tools/status') {
+    verifyToolSecret(req);
+    const u = getUser(url.searchParams.get('userId'), 'worker');
+    const nearby = matchingJobs(u).slice(0, 5).map(jobView);
+    const bookings = db.bookings.filter((b) => b.workerId === u.id).map(bookingView).filter(Boolean);
+    return send(res, 200, { profile: u.profile || {}, rating: workerRating(u), nearbyJobs: nearby, bookings });
+  }
+
+  if (m === 'POST' && p === '/api/heykoala/tools/profile') {
+    verifyToolSecret(req);
+    const b = await readBody(req);
+    const u = getUser(b.userId, 'worker');
+    const pr = u.profile || (u.profile = { skill: '', area: '', experience: '' });
+    if (b.skill) pr.skill = extractSkill(b.skill) || clean(b.skill, 40);
+    if (b.area) pr.area = clean(b.area, 80);
+    if (b.experience !== undefined) {
+      const mExp = String(b.experience).match(/\d+/);
+      pr.experience = mExp ? mExp[0].slice(0, 3) : pr.experience;
+    }
+    if (pr.skill && pr.area) u.chatStep = 'done';
+    save();
+    pushUiEvent(u.id, { type: 'refresh' });
+    return send(res, 200, { ok: true, profile: pr, nearbyJobs: matchingJobs(u).slice(0, 5).map(jobView) });
+  }
+
+  if (m === 'GET' && p === '/api/heykoala/tools/jobs') {
+    verifyToolSecret(req);
+    const u = getUser(url.searchParams.get('userId'), 'worker');
+    const skill = clean(url.searchParams.get('skill'), 30);
+    const area = clean(url.searchParams.get('area'), 80).toLowerCase();
+    const booked = new Set(db.bookings.filter((b) => b.workerId === u.id && b.status !== 'rejected').map((b) => b.jobId));
+    const list = db.jobs.filter((j) => j.status === 'open' && !booked.has(j.id)
+      && (!skill || j.skill === skill)
+      && (!area || j.area.toLowerCase().includes(area))).slice(0, 6).map(jobView);
+    u.lastJobs = list.map((j) => j.id);
+    save();
+    pushUiEvent(u.id, { type: 'filter_jobs', skill, area });
+    return send(res, 200, { jobs: list });
+  }
+
+  if (m === 'POST' && p === '/api/heykoala/tools/book') {
+    verifyToolSecret(req);
+    const b = await readBody(req);
+    const u = getUser(b.userId, 'worker');
+    const job = db.jobs.find((j) => j.id === b.jobId);
+    if (!job) fail(404, 'Job not found.');
+    const booking = bookJob(u, job);
+    pushUiEvent(u.id, { type: 'booked', booking: bookingView(booking) });
+    return send(res, 200, { ok: true, booking: bookingView(booking) });
+  }
+
+  if (m === 'POST' && p === '/api/heykoala/tools/cancel') {
+    verifyToolSecret(req);
+    const b = await readBody(req);
+    const u = getUser(b.userId, 'worker');
+    let idx = -1;
+    if (b.bookingId) idx = db.bookings.findIndex((x) => x.id === b.bookingId && x.workerId === u.id);
+    else {
+      for (let i = db.bookings.length - 1; i >= 0; i--) {
+        if (db.bookings[i].workerId === u.id && db.bookings[i].status !== 'completed') { idx = i; break; }
+      }
+    }
+    if (idx < 0) fail(404, 'No active booking found to cancel.');
+    if (db.bookings[idx].status === 'completed') fail(400, 'Completed booking cannot be cancelled.');
+    const [removed] = db.bookings.splice(idx, 1);
+    save();
+    pushUiEvent(u.id, { type: 'cancelled', bookingId: removed.id });
+    return send(res, 200, { ok: true, cancelledId: removed.id });
+  }
+
+  if (m === 'POST' && p === '/api/heykoala/tools/ui') {
+    verifyToolSecret(req);
+    const b = await readBody(req);
+    const u = getUser(b.userId, 'worker');
+    const act = b.action;
+    if (act === 'navigate' && ['home', 'jobs', 'bookings', 'profile'].includes(b.tab)) {
+      pushUiEvent(u.id, { type: 'navigate', tab: b.tab });
+      return send(res, 200, { ok: true, navigatedTo: b.tab });
+    }
+    if (act === 'back') {
+      pushUiEvent(u.id, { type: 'back' });
+      return send(res, 200, { ok: true });
+    }
+    if (act === 'set_language' && LANGS.includes(b.lang)) {
+      u.lang = b.lang;
+      save();
+      pushUiEvent(u.id, { type: 'set_lang', lang: b.lang });
+      return send(res, 200, { ok: true, lang: b.lang });
+    }
+    if (act === 'toggle_theme') {
+      pushUiEvent(u.id, { type: 'toggle_theme' });
+      return send(res, 200, { ok: true });
+    }
+    if (act === 'call_employer' || act === 'whatsapp_employer') {
+      const emp = findContactEmployer(u);
+      if (!emp) return send(res, 200, { ok: false, message: 'No employer found. Search or book a job first.' });
+      pushUiEvent(u.id, {
+        type: act === 'call_employer' ? 'call' : 'whatsapp',
+        phone: emp.phone, name: emp.name, jobTitle: emp.jobTitle,
+      });
+      return send(res, 200, { ok: true, employer: emp });
+    }
+    fail(400, 'Unsupported UI action.');
+  }
+
+  fail(404, 'Not found');
+}
+
+function serveStatic(res, p) {
+  if (p === '/favicon.ico') { res.writeHead(204); return res.end(); }
+  if (p === '/vendor/heykoala.js') {
+    const sdkFile = path.join(__dirname, 'node_modules', '@heykoalaai', 'client', 'dist', 'index.js');
+    return fs.readFile(sdkFile, (err, buf) => {
+      if (err) { res.writeHead(404); return res.end('SDK not found'); }
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+      res.end(buf);
+    });
+  }
+  const file = path.normalize(path.join(PUBLIC, p === '/' ? 'index.html' : p));
+  if (!file.startsWith(PUBLIC + path.sep)) { res.writeHead(403); return res.end('Forbidden'); }
+  fs.readFile(file, (err, buf) => {
+    if (err) { res.writeHead(404); return res.end('Not found'); }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+    res.end(buf);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  try {
+    if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
+    return serveStatic(res, url.pathname);
+  } catch (e) {
+    const status = e.status || 500;
+    if (status === 500) console.error(e);
+    send(res, status, { error: status === 500 ? 'Server error. Please try again.' : e.message });
+  }
+});
+
+if (require.main === module) {
+  server.listen(PORT, HOST, () => console.log(`KaryaSaathi running at http://localhost:${PORT} (host ${HOST})`));
+}
+
+module.exports = { botReply, extractSkill, extractOneShotProfile };

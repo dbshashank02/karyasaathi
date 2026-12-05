@@ -1,0 +1,16 @@
+{
+  "name": "karyasaathi",
+  "version": "0.2.0",
+  "private": true,
+  "description": "KaryaSaathi: Voice-first mobile job platform for local workers and employers",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/api.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@heykoalaai/client": "^0.2.0"
+  }
+}
