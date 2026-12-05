@@ -4,7 +4,7 @@
   "outputDirectory": "public",
   "functions": {
     "api/index.js": {
-      "includeFiles": "{data.json,public/**}",
+      "includeFiles": "data.json",
       "maxDuration": 30
     }
   },

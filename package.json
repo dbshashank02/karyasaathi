@@ -5,7 +5,7 @@
   "description": "KaryaSaathi: Voice-first mobile job platform for local workers and employers",
   "scripts": {
     "build": "node -e \"const fs=require('fs');fs.mkdirSync('public/vendor',{recursive:true});fs.copyFileSync('node_modules/@heykoalaai/client/dist/index.js','public/vendor/heykoala.js');\"",
-    "start": "node server.js",
+    "start": "node lib/server.js",
     "test": "node --test test/api.test.js"
   },
   "engines": {

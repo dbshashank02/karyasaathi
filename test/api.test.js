@@ -17,7 +17,7 @@ async function call(method, url, body) {
 }
 
 before(async () => {
-  proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+  proc = spawn(process.execPath, [path.join(__dirname, '..', 'lib', 'server.js')], {
     env: { ...process.env, PORT: String(PORT), DATA_FILE: DATA, GEMINI_API_KEY: '', HEYKOALA_API_KEY: '' },
     stdio: 'ignore',
   });
