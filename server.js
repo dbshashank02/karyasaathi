@@ -17,9 +17,13 @@ try {
   }
 } catch {}
 
+const IS_VERCEL = Boolean(process.env.VERCEL);
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
-const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
+const DEFAULT_DATA_FILE = IS_VERCEL ? '/tmp/karyasaathi-data.json' : path.join(__dirname, 'data.json');
+const DATA_FILE = process.env.DATA_FILE || DEFAULT_DATA_FILE;
+const KV_URL = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
+const KV_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
 const PUBLIC = path.join(__dirname, 'public');
 const SKILLS = [
   'electrician', 'plumber', 'carpenter', 'painter', 'driver', 'cook',
@@ -182,22 +186,92 @@ const BOT_TEXT = {
   },
 };
 
-function loadDb() {
+function readSeedData() {
   try {
-    const d = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    const raw = fs.readFileSync(path.join(__dirname, 'data.json'), 'utf8');
+    const d = JSON.parse(raw);
     return { users: d.users || [], jobs: d.jobs || [], bookings: d.bookings || [] };
   } catch {
     return { users: [], jobs: [], bookings: [] };
   }
 }
-const db = loadDb();
-function save() {
+
+function loadFileDb() {
+  try {
+    const d = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    return { users: d.users || [], jobs: d.jobs || [], bookings: d.bookings || [] };
+  } catch {
+    return IS_VERCEL && !process.env.DATA_FILE ? readSeedData() : { users: [], jobs: [], bookings: [] };
+  }
+}
+
+const db = loadFileDb();
+let kvLoadedOnce = false;
+
+async function kvCmd(args) {
+  if (!KV_URL || !KV_TOKEN) return null;
+  const res = await fetch(KV_URL, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${KV_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(args),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) throw new Error(`KV error ${res.status}`);
+  return (await res.json()).result;
+}
+
+async function ensureDb() {
+  if (KV_URL && KV_TOKEN) {
+    try {
+      const raw = await kvCmd(['GET', 'karyasaathi:db']);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        db.users = parsed.users || [];
+        db.jobs = parsed.jobs || [];
+        db.bookings = parsed.bookings || [];
+      } else if (!kvLoadedOnce) {
+        const seed = readSeedData();
+        db.users = seed.users;
+        db.jobs = seed.jobs;
+        db.bookings = seed.bookings;
+        await kvCmd(['SET', 'karyasaathi:db', JSON.stringify(db)]);
+      }
+      kvLoadedOnce = true;
+      return;
+    } catch (err) {
+      console.error('KV load fallback:', err.message);
+    }
+  }
+  const latest = loadFileDb();
+  db.users = latest.users;
+  db.jobs = latest.jobs;
+  db.bookings = latest.bookings;
+}
+
+function saveFileSync() {
   const tmp = `${DATA_FILE}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
   fs.renameSync(tmp, DATA_FILE);
 }
 
-const otpStore = new Map(); // key: `${role}:${phone}` -> { otp, name, lang, expiresAt }
+async function saveDb() {
+  if (KV_URL && KV_TOKEN) {
+    try {
+      await kvCmd(['SET', 'karyasaathi:db', JSON.stringify(db)]);
+      return;
+    } catch (err) {
+      console.error('KV save fallback:', err.message);
+    }
+  }
+  try { saveFileSync(); } catch (err) { console.error('File save error:', err.message); }
+}
+
+function save() {
+  if (KV_URL && KV_TOKEN) { saveDb().catch(() => {}); return; }
+  try { saveFileSync(); } catch {}
+}
+
+const otpStore = new Map(); // local cache fallback; primary uses stateless signed otpToken
 const now = () => new Date().toISOString();
 const uid = () => crypto.randomUUID();
 const clean = (v, max) => String(v ?? '').trim().slice(0, max);
@@ -216,6 +290,9 @@ function send(res, status, body) {
 }
 
 function readBody(req) {
+  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+    return Promise.resolve(req.body);
+  }
   return new Promise((resolve, reject) => {
     let data = '';
     req.on('data', (c) => {
@@ -605,16 +682,62 @@ async function synthesizeSpeech(res, text, langCode) {
   res.end(Buffer.from(await up.arrayBuffer()));
 }
 
-const TOOL_SECRET = process.env.TOOL_SECRET || crypto.randomBytes(16).toString('hex');
+const FALLBACK_SECRET = crypto.randomBytes(16).toString('hex');
+const TOOL_SECRET = process.env.TOOL_SECRET
+  || (process.env.HEYKOALA_API_KEY ? crypto.createHmac('sha256', process.env.HEYKOALA_API_KEY).update('karyasaathi-tool').digest('hex') : FALLBACK_SECRET);
 const sseClients = new Map(); // userId -> Set<ServerResponse>
+const uiQueue = new Map(); // userId -> Array<event>
 
-function pushUiEvent(userId, event) {
+function signOtpToken(payload) {
+  const data = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', TOOL_SECRET).update(data).digest('base64url');
+  return `${data}.${sig}`;
+}
+
+function verifyOtpToken(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const [data, sig] = token.split('.');
+  const expected = crypto.createHmac('sha256', TOOL_SECRET).update(data).digest('base64url');
+  if (sig !== expected) return null;
+  try { return JSON.parse(Buffer.from(data, 'base64url').toString('utf8')); }
+  catch { return null; }
+}
+
+async function pushUiEvent(userId, event) {
   const set = sseClients.get(userId);
-  if (!set) return;
-  const payload = `data: ${JSON.stringify(event)}\n\n`;
-  for (const res of set) {
-    try { res.write(payload); } catch {}
+  if (set) {
+    const payload = `data: ${JSON.stringify(event)}\n\n`;
+    for (const res of set) {
+      try { res.write(payload); } catch {}
+    }
   }
+  if (KV_URL && KV_TOKEN) {
+    try {
+      await kvCmd(['RPUSH', `ks:ui:${userId}`, JSON.stringify(event)]);
+      await kvCmd(['EXPIRE', `ks:ui:${userId}`, 120]);
+      return;
+    } catch {}
+  }
+  let q = uiQueue.get(userId);
+  if (!q) { q = []; uiQueue.set(userId, q); }
+  q.push(event);
+  if (q.length > 20) q.shift();
+}
+
+async function drainUiEvents(userId) {
+  if (KV_URL && KV_TOKEN) {
+    try {
+      const items = await kvCmd(['LRANGE', `ks:ui:${userId}`, 0, -1]);
+      if (Array.isArray(items) && items.length) {
+        await kvCmd(['DEL', `ks:ui:${userId}`]);
+        return items.map((x) => { try { return JSON.parse(x); } catch { return null; } }).filter(Boolean);
+      }
+      return [];
+    } catch {}
+  }
+  const q = uiQueue.get(userId) || [];
+  uiQueue.delete(userId);
+  return q;
 }
 
 function detectPublicBase(req) {
@@ -624,6 +747,7 @@ function detectPublicBase(req) {
   if (proto === 'https' && host && !/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) {
     return `https://${host}`;
   }
+  if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`;
   return '';
 }
 
@@ -691,7 +815,7 @@ function buildHeyKoalaConfig(u, baseUrl) {
     },
     llm_config: {
       provider: 'inference',
-      config: { model: 'gemini-3.1-flash-lite', temperature: 0.4 },
+      config: { model: process.env.HEYKOALA_LLM_MODEL || 'gemini-3.1-flash-lite', temperature: 0.4 },
     },
     tts_config: {
       provider: 'sarvam',
@@ -708,6 +832,10 @@ function buildHeyKoalaConfig(u, baseUrl) {
       min_interruption_words: 0,
       resume_false_interruption: true,
       false_interruption_timeout: 0.9,
+    },
+    call_event_webhook: {
+      webhook_url: `${baseUrl}/api/heykoala/events`,
+      call_events: ['room_started', 'room_finished', 'participant_joined', 'participant_left'],
     },
     tools: [
       {
@@ -785,10 +913,11 @@ function buildHeyKoalaConfig(u, baseUrl) {
 }
 
 async function handleApi(req, res, url) {
+  await ensureDb();
   const p = url.pathname;
   const m = req.method;
 
-  // Demo 4-digit OTP flow
+  // Demo 4-digit OTP flow (supports stateless signed otpToken + local otpStore)
   if (m === 'POST' && p === '/api/auth/request-otp') {
     const b = await readBody(req);
     const role = b.role;
@@ -800,8 +929,10 @@ async function handleApi(req, res, url) {
     if (!name) fail(400, 'Please enter your name.');
     if (phone.length < 7) fail(400, 'Please enter a valid mobile number.');
     const otp = String(crypto.randomInt(1000, 10000));
-    otpStore.set(`${role}:${phone}`, { otp, name, lang, expiresAt: Date.now() + 5 * 60 * 1000 });
-    return send(res, 200, { ok: true, demoOtp: otp, isNewUser: !existing });
+    const expiresAt = Date.now() + 5 * 60 * 1000;
+    otpStore.set(`${role}:${phone}`, { otp, name, lang, expiresAt });
+    const otpToken = signOtpToken({ role, phone, otp, name, lang, expiresAt });
+    return send(res, 200, { ok: true, demoOtp: otp, otpToken, isNewUser: !existing });
   }
 
   if (m === 'POST' && p === '/api/auth/verify-otp') {
@@ -809,14 +940,16 @@ async function handleApi(req, res, url) {
     const role = b.role;
     const phone = String(b.phone || '').replace(/\D/g, '');
     const otp = clean(b.otp, 6);
-    const rec = otpStore.get(`${role}:${phone}`);
+    const tokenRec = b.otpToken ? verifyOtpToken(b.otpToken) : null;
+    const memRec = otpStore.get(`${role}:${phone}`);
+    const rec = (tokenRec && tokenRec.role === role && tokenRec.phone === phone) ? tokenRec : memRec;
     if (!rec || Date.now() > rec.expiresAt) fail(401, 'OTP expired. Request a new code.');
     if (rec.otp !== otp) fail(401, 'Wrong 4-digit OTP. Please try again.');
     otpStore.delete(`${role}:${phone}`);
     const u = upsertUser({ role, name: clean(b.name, 80) || rec.name, phone, lang: b.lang || rec.lang });
     u.kycVerified = true;
     u.kycMethod = b.method === 'voice' ? 'voice' : 'manual';
-    save();
+    await saveDb();
     return send(res, 200, publicUser(u));
   }
 
@@ -838,6 +971,7 @@ async function handleApi(req, res, url) {
     if (!name) fail(400, 'Please enter your name.');
     if (phone.length < 7) fail(400, 'Please enter a valid mobile number.');
     const u = upsertUser({ role, name, phone, lang: b.lang });
+    await saveDb();
     return send(res, 200, publicUser(u));
   }
 
@@ -845,7 +979,7 @@ async function handleApi(req, res, url) {
     const b = await readBody(req);
     const u = getUser(b.userId);
     u.lang = safeLang(b.lang);
-    save();
+    await saveDb();
     return send(res, 200, { lang: u.lang });
   }
 
@@ -864,7 +998,7 @@ async function handleApi(req, res, url) {
       if (ai) reply = ai;
     }
     u.messages.push({ from: 'bot', text: reply, at: now() });
-    save();
+    await saveDb();
     return send(res, 200, { reply, action: rule.action || null, profile: u.profile, chatStep: u.chatStep });
   }
 
@@ -908,7 +1042,7 @@ async function handleApi(req, res, url) {
     };
     if (!job.title || !job.area || !job.pay) fail(400, 'Please fill job title, area and pay.');
     db.jobs.push(job);
-    save();
+    await saveDb();
     return send(res, 201, jobView(job));
   }
 
@@ -941,7 +1075,7 @@ async function handleApi(req, res, url) {
     if (!job) fail(404, 'Job not found.');
     if (job.employerId !== u.id) fail(403, 'You can only close your own jobs.');
     job.status = 'closed';
-    save();
+    await saveDb();
     return send(res, 200, jobView(job));
   }
 
@@ -951,6 +1085,7 @@ async function handleApi(req, res, url) {
     const job = db.jobs.find((j) => j.id === b.jobId);
     if (!job) fail(404, 'Job not found.');
     const booking = bookJob(u, job);
+    await saveDb();
     return send(res, 201, bookingView(booking));
   }
 
@@ -988,7 +1123,7 @@ async function handleApi(req, res, url) {
         worker.ratingCount = Number(worker.ratingCount || 0) + 1;
       }
     }
-    save();
+    await saveDb();
     return send(res, 200, bookingView(booking));
   }
 
@@ -1000,7 +1135,7 @@ async function handleApi(req, res, url) {
     if (i < 0) fail(404, 'Booking not found.');
     if (db.bookings[i].status === 'completed') fail(400, 'Completed jobs cannot be cancelled.');
     db.bookings.splice(i, 1);
-    save();
+    await saveDb();
     return send(res, 200, { ok: true });
   }
 
@@ -1014,7 +1149,7 @@ async function handleApi(req, res, url) {
       experience: expMatch ? expMatch[0].slice(0, 3) : '',
     };
     if (u.profile.skill && u.profile.area) u.chatStep = 'done';
-    save();
+    await saveDb();
     return send(res, 200, { profile: u.profile });
   }
 
@@ -1090,11 +1225,18 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  // Polling fallback for serverless platforms (Vercel) where SSE isn't shared across instances
+  if (m === 'GET' && p === '/api/events/poll') {
+    const u = getUser(url.searchParams.get('userId'));
+    const events = await drainUiEvents(u.id);
+    return send(res, 200, { events });
+  }
+
   // HeyKoala Live WebCall token endpoint (used when server has a public HTTPS URL)
   if (m === 'POST' && p === '/api/heykoala/token') {
     const b = await readBody(req);
     const u = getUser(b.userId, 'worker');
-    if (b.lang && LANGS.includes(b.lang)) { u.lang = b.lang; save(); }
+    if (b.lang && LANGS.includes(b.lang)) { u.lang = b.lang; await saveDb(); }
     if (!KOALA_KEY) return send(res, 200, { available: false, reason: 'api_key_missing' });
     const publicBase = detectPublicBase(req);
     if (!publicBase) return send(res, 200, { available: false, reason: 'public_url_required' });
@@ -1132,6 +1274,17 @@ async function handleApi(req, res, url) {
     return send(res, 200, buildHeyKoalaConfig(u, baseUrl));
   }
 
+  // HeyKoala call lifecycle events webhook
+  if (m === 'POST' && p === '/api/heykoala/events') {
+    const b = await readBody(req);
+    const ev = b.event || b.type || '';
+    const userId = b.participant_identity || (b.metadata && b.metadata.userId) || '';
+    if (userId && (ev === 'room_finished' || ev === 'participant_left')) {
+      await pushUiEvent(userId, { type: 'refresh' });
+    }
+    return send(res, 200, { ok: true });
+  }
+
   // HeyKoala LLM Tools ("hands and legs")
   if (m === 'GET' && p === '/api/heykoala/tools/status') {
     verifyToolSecret(req);
@@ -1153,8 +1306,8 @@ async function handleApi(req, res, url) {
       pr.experience = mExp ? mExp[0].slice(0, 3) : pr.experience;
     }
     if (pr.skill && pr.area) u.chatStep = 'done';
-    save();
-    pushUiEvent(u.id, { type: 'refresh' });
+    await saveDb();
+    await pushUiEvent(u.id, { type: 'refresh' });
     return send(res, 200, { ok: true, profile: pr, nearbyJobs: matchingJobs(u).slice(0, 5).map(jobView) });
   }
 
@@ -1168,8 +1321,8 @@ async function handleApi(req, res, url) {
       && (!skill || j.skill === skill)
       && (!area || j.area.toLowerCase().includes(area))).slice(0, 6).map(jobView);
     u.lastJobs = list.map((j) => j.id);
-    save();
-    pushUiEvent(u.id, { type: 'filter_jobs', skill, area });
+    await saveDb();
+    await pushUiEvent(u.id, { type: 'filter_jobs', skill, area });
     return send(res, 200, { jobs: list });
   }
 
@@ -1177,10 +1330,19 @@ async function handleApi(req, res, url) {
     verifyToolSecret(req);
     const b = await readBody(req);
     const u = getUser(b.userId, 'worker');
-    const job = db.jobs.find((j) => j.id === b.jobId);
+    const q = String(b.jobId || '').trim();
+    let job = db.jobs.find((j) => j.id === q);
+    if (!job && /^\d+$/.test(q)) {
+      const pool = (u.lastJobs && u.lastJobs.length) ? u.lastJobs : matchingJobs(u).map((x) => x.id);
+      job = db.jobs.find((j) => j.id === pool[Number(q) - 1]);
+    }
+    if (!job && q) {
+      job = db.jobs.find((j) => j.status === 'open' && j.title.toLowerCase().includes(q.toLowerCase()));
+    }
     if (!job) fail(404, 'Job not found.');
     const booking = bookJob(u, job);
-    pushUiEvent(u.id, { type: 'booked', booking: bookingView(booking) });
+    await saveDb();
+    await pushUiEvent(u.id, { type: 'booked', booking: bookingView(booking) });
     return send(res, 200, { ok: true, booking: bookingView(booking) });
   }
 
@@ -1198,8 +1360,8 @@ async function handleApi(req, res, url) {
     if (idx < 0) fail(404, 'No active booking found to cancel.');
     if (db.bookings[idx].status === 'completed') fail(400, 'Completed booking cannot be cancelled.');
     const [removed] = db.bookings.splice(idx, 1);
-    save();
-    pushUiEvent(u.id, { type: 'cancelled', bookingId: removed.id });
+    await saveDb();
+    await pushUiEvent(u.id, { type: 'cancelled', bookingId: removed.id });
     return send(res, 200, { ok: true, cancelledId: removed.id });
   }
 
@@ -1209,27 +1371,27 @@ async function handleApi(req, res, url) {
     const u = getUser(b.userId, 'worker');
     const act = b.action;
     if (act === 'navigate' && ['home', 'jobs', 'bookings', 'profile'].includes(b.tab)) {
-      pushUiEvent(u.id, { type: 'navigate', tab: b.tab });
+      await pushUiEvent(u.id, { type: 'navigate', tab: b.tab });
       return send(res, 200, { ok: true, navigatedTo: b.tab });
     }
     if (act === 'back') {
-      pushUiEvent(u.id, { type: 'back' });
+      await pushUiEvent(u.id, { type: 'back' });
       return send(res, 200, { ok: true });
     }
     if (act === 'set_language' && LANGS.includes(b.lang)) {
       u.lang = b.lang;
-      save();
-      pushUiEvent(u.id, { type: 'set_lang', lang: b.lang });
+      await saveDb();
+      await pushUiEvent(u.id, { type: 'set_lang', lang: b.lang });
       return send(res, 200, { ok: true, lang: b.lang });
     }
     if (act === 'toggle_theme') {
-      pushUiEvent(u.id, { type: 'toggle_theme' });
+      await pushUiEvent(u.id, { type: 'toggle_theme' });
       return send(res, 200, { ok: true });
     }
     if (act === 'call_employer' || act === 'whatsapp_employer') {
       const emp = findContactEmployer(u);
       if (!emp) return send(res, 200, { ok: false, message: 'No employer found. Search or book a job first.' });
-      pushUiEvent(u.id, {
+      await pushUiEvent(u.id, {
         type: act === 'call_employer' ? 'call' : 'whatsapp',
         phone: emp.phone, name: emp.name, jobTitle: emp.jobTitle,
       });
@@ -1260,7 +1422,7 @@ function serveStatic(res, p) {
   });
 }
 
-const server = http.createServer(async (req, res) => {
+async function handleRequest(req, res) {
   const url = new URL(req.url, 'http://localhost');
   try {
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
@@ -1270,10 +1432,12 @@ const server = http.createServer(async (req, res) => {
     if (status === 500) console.error(e);
     send(res, status, { error: status === 500 ? 'Server error. Please try again.' : e.message });
   }
-});
+}
+
+const server = http.createServer(handleRequest);
 
 if (require.main === module) {
   server.listen(PORT, HOST, () => console.log(`KaryaSaathi running at http://localhost:${PORT} (host ${HOST})`));
 }
 
-module.exports = { botReply, extractSkill, extractOneShotProfile };
+module.exports = { handleRequest, botReply, extractSkill, extractOneShotProfile };

@@ -199,4 +199,32 @@ test('OTP login, multilingual voice NLU, bookings, ratings, and worker directory
     body: JSON.stringify({ userId: kw.data.id, action: 'navigate', tab: 'bookings' }),
   });
   assert.equal(tUiRes.status, 200);
+
+  // 13. Vercel polling queue, call_event_webhook, smart book_job by title, and api/index.js export
+  const poll1 = await call('GET', `/api/events/poll?userId=${kw.data.id}`);
+  assert.equal(poll1.status, 200);
+  assert.ok(poll1.data.events.some((ev) => ev.type === 'navigate' && ev.tab === 'bookings'));
+
+  const pollEmpty = await call('GET', `/api/events/poll?userId=${kw.data.id}`);
+  assert.equal(pollEmpty.data.events.length, 0);
+
+  assert.equal(typeof hook.data.call_event_webhook.webhook_url, 'string');
+  const ce = await call('POST', '/api/heykoala/events', { event: 'room_finished', participant_identity: kw.data.id });
+  assert.equal(ce.status, 200);
+
+  const tBookRes = await fetch(`${BASE}/api/heykoala/tools/book`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-tool-secret': toolSecret },
+    body: JSON.stringify({ userId: kw.data.id, jobId: 'Bathroom pipe' }),
+  });
+  assert.equal(tBookRes.status, 200);
+
+  // Stateless otpToken check
+  assert.ok(otpReq.data.otpToken);
+  const sOtpReq = await call('POST', '/api/auth/request-otp', { role: 'worker', name: 'Stateless', phone: '9123456789', lang: 'en' });
+  const sOtpVer = await call('POST', '/api/auth/verify-otp', { role: 'worker', name: 'Stateless', phone: '9123456789', otp: sOtpReq.data.demoOtp, otpToken: sOtpReq.data.otpToken });
+  assert.equal(sOtpVer.status, 200);
+  assert.equal(sOtpVer.data.kycVerified, true);
+
+  assert.equal(typeof require('../api/index.js'), 'function');
 });

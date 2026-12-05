@@ -25,6 +25,7 @@ let recEpoch = 0;
 let isListening = false;
 let voiceFilter = { skill: '', area: '' };
 let eventSource = null;
+let pollTimer = null;
 let koalaCall = null;
 let koalaStatus = 'idle';
 let greetedSessionId = null;
@@ -295,6 +296,7 @@ function logout() {
   stopListening();
   endKoalaCall();
   if (eventSource) { try { eventSource.close(); } catch {} eventSource = null; }
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   greetedSessionId = null;
   if (voiceBanner) voiceBanner.classList.add('hidden');
   session = null;
@@ -464,6 +466,7 @@ function workerVoiceKycView() {
   let kycName = '';
   let kycPhone = '';
   let demoOtp = '';
+  let otpToken = '';
   let promptMsg = L('kycAskName');
 
   const render = () => {
@@ -543,6 +546,7 @@ function workerVoiceKycView() {
       try {
         const res = await api('/api/auth/request-otp', 'POST', { role: 'worker', name: kycName, phone: kycPhone, lang });
         demoOtp = res.demoOtp;
+        otpToken = res.otpToken || '';
         step = 'otp';
         return askAndListen(L('kycAskOtp', { otp: demoOtp.split('').join(' ') }));
       } catch (err) {
@@ -556,7 +560,7 @@ function workerVoiceKycView() {
       if (otp.length !== 4) return askAndListen(L('kycBadOtp'));
       try {
         session = await api('/api/auth/verify-otp', 'POST', {
-          role: 'worker', name: kycName, phone: kycPhone, otp, lang, method: 'voice',
+          role: 'worker', name: kycName, phone: kycPhone, otp, otpToken, lang, method: 'voice',
         });
         localStorage.setItem('kaam_session', JSON.stringify(session));
         currentTab = 'home';
@@ -587,6 +591,7 @@ function manualLoginView(role) {
   let formName = '';
   let formPhone = '';
   let demoOtp = '';
+  let otpToken = '';
 
   const renderLogin = () => {
     app.innerHTML = `<section class="card narrow">
@@ -628,6 +633,7 @@ function manualLoginView(role) {
         try {
           const r = await api('/api/auth/request-otp', 'POST', { role, name: formName, phone: formPhone, lang });
           demoOtp = r.demoOtp;
+          otpToken = r.otpToken || '';
           step = 'otp';
           renderLogin();
         } catch (err) { $('err').textContent = err.message; }
@@ -639,7 +645,7 @@ function manualLoginView(role) {
         e.preventDefault();
         const otp = new FormData(e.target).get('otp');
         try {
-          session = await api('/api/auth/verify-otp', 'POST', { role, name: formName, phone: formPhone, otp, lang, method: 'manual' });
+          session = await api('/api/auth/verify-otp', 'POST', { role, name: formName, phone: formPhone, otp, otpToken, lang, method: 'manual' });
           localStorage.setItem('kaam_session', JSON.stringify(session));
           currentTab = 'home';
           tabHistory = [];
@@ -748,15 +754,33 @@ function workerShell() {
   }
 }
 
+function startEventPolling() {
+  if (pollTimer || !session || session.role !== 'worker') return;
+  pollTimer = setInterval(async () => {
+    if (!session || session.role !== 'worker') return;
+    try {
+      const { events } = await api(`/api/events/poll?userId=${encodeURIComponent(session.id)}`);
+      if (Array.isArray(events)) events.forEach(applyUiAction);
+    } catch {}
+  }, 1200);
+}
+
 function connectWorkerEvents() {
   if (!session || session.role !== 'worker') return;
-  if (eventSource) { try { eventSource.close(); } catch {} }
+  if (eventSource) { try { eventSource.close(); } catch {} eventSource = null; }
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  const isServerless = /vercel\.app$/i.test(window.location.hostname);
+  if (isServerless) {
+    startEventPolling();
+    return;
+  }
   eventSource = new EventSource(`/api/events?userId=${encodeURIComponent(session.id)}`);
   eventSource.onmessage = (ev) => {
-    try {
-      const action = JSON.parse(ev.data);
-      applyUiAction(action);
-    } catch {}
+    try { applyUiAction(JSON.parse(ev.data)); } catch {}
+  };
+  eventSource.onerror = () => {
+    if (eventSource) { try { eventSource.close(); } catch {} eventSource = null; }
+    startEventPolling();
   };
 }
 
