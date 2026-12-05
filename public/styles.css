@@ -281,7 +281,7 @@ body.dark .bnav-btn.active { color: var(--volt); background: rgba(132, 204, 22, 
 
 /* Floating Voice Caption Banner above Bottom Nav */
 .voice-banner {
-  position: fixed; left: 12px; right: 12px; bottom: calc(88px + env(safe-area-inset-bottom)); z-index: 34;
+  position: fixed; left: 12px; right: 12px; bottom: calc(108px + env(safe-area-inset-bottom)); z-index: 34;
   max-width: 656px; margin: 0 auto;
   background: var(--sidebar); color: #f8fafc; border: 1px solid rgba(132, 204, 22, .45);
   border-radius: 18px; padding: 12px 16px; box-shadow: 0 12px 30px rgba(0,0,0,.28);
@@ -408,8 +408,25 @@ body.dark .bnav-btn.active { color: var(--volt); background: rgba(132, 204, 22, 
 }
 .pill.closed, .pill.rejected { background: var(--red-soft); color: var(--red); }
 .pill.accepted, .pill.completed, .pill.open { background: var(--green-soft); color: var(--green); }
+.pill.invited { background: var(--amber-soft); color: #b45309; }
+body.dark .pill.invited { color: var(--amber); }
 .pill.star { background: var(--amber-soft); color: #b45309; }
 body.dark .pill.star { color: var(--amber); }
+
+/* Inline Star Rating & Employer Invite UI */
+.rate-box {
+  width: 100%; margin-top: 10px; padding: 12px; border-radius: 14px;
+  background: var(--bg); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px;
+}
+.star-picker { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.star-btn {
+  background: var(--surface); color: var(--sub); border: 1px solid var(--line);
+  min-height: 40px; padding: 6px 12px; border-radius: 10px; font-size: 16px;
+}
+.star-btn.on { background: var(--amber-soft); color: #b45309; border-color: var(--amber); }
+body.dark .star-btn.on { color: var(--amber); }
+.invite-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.invite-row select { flex: 1; min-width: 140px; min-height: 42px; padding: 8px 10px; font-size: 14px; }
 
 .empty { color: var(--sub); text-align: center; padding: 26px; background: var(--surface); border: 1px dashed var(--line); border-radius: var(--r); }
 .search { margin-bottom: 12px; }

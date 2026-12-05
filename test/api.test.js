@@ -227,4 +227,26 @@ test('OTP login, multilingual voice NLU, bookings, ratings, and worker directory
   assert.equal(sOtpVer.data.kycVerified, true);
 
   assert.equal(typeof require('../api/index.js'), 'function');
+
+  // 14. Employer reopen job, invite worker, worker accepts offer, and webhook announces invite
+  const reopened = await call('POST', `/api/jobs/${job.data.id}/reopen`, { userId: e.data.id });
+  assert.equal(reopened.status, 200);
+  assert.equal(reopened.data.status, 'open');
+
+  const invJob = await call('POST', '/api/jobs', { userId: e.data.id, title: 'Shop painting', skill: 'painter', area: 'Pune', pay: 'Rs 800', slots: 2 });
+  assert.equal(invJob.status, 201);
+
+  const inv = await call('POST', `/api/jobs/${invJob.data.id}/invite`, { userId: e.data.id, workerId: w2.data.id });
+  assert.equal(inv.status, 201);
+  assert.equal(inv.data.status, 'invited');
+
+  const dupInv = await call('POST', `/api/jobs/${invJob.data.id}/invite`, { userId: e.data.id, workerId: w2.data.id });
+  assert.equal(dupInv.status, 409);
+
+  const invHook = await call('POST', '/api/heykoala/webhook', { metadata: { userId: w2.data.id, lang: 'en' } });
+  assert.match(invHook.data.first_message, /invited you/);
+
+  const accOffer = await call('POST', `/api/bookings/${inv.data.id}/accept`, { userId: w2.data.id });
+  assert.equal(accOffer.status, 200);
+  assert.equal(accOffer.data.status, 'accepted');
 });

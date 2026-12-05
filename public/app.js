@@ -1237,11 +1237,20 @@ async function workerBookings(pane) {
           <a class="call" href="tel:${esc(b.employer.phone)}">📞 ${esc(L('call'))}</a>
           <a class="wa-btn" href="${waUrl(b.employer.phone, `Namaste ${b.employer.name}, I booked "${b.job.title}" on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬 ${esc(L('whatsapp'))}</a>
         </div>
+        ${b.status === 'invited' ? `<button class="green-btn small" data-accept-offer="${b.id}">✅ ${esc(L('acceptOffer'))}</button>` : ''}
         ${b.status !== 'completed' ? `<button class="danger-btn small" data-cancel="${b.id}">${esc(L('cancel'))}</button>` : ''}
       </article>`;
     }).join('') : empty(L('noBookings'));
 
     pane.querySelectorAll('[data-say]').forEach((b) => { b.onclick = () => speakText(b.dataset.say); });
+    pane.querySelectorAll('[data-accept-offer]').forEach((b) => {
+      b.onclick = async () => {
+        try {
+          await api(`/api/bookings/${b.dataset.acceptOffer}/accept`, 'POST', { userId: session.id });
+          workerBookings(pane);
+        } catch (err) { alert(err.message); }
+      };
+    });
     pane.querySelectorAll('[data-cancel]').forEach((b) => {
       b.onclick = async () => {
         if (!confirm('Cancel this booking?')) return;
@@ -1334,6 +1343,7 @@ function employerTab(key, pane) {
 }
 
 async function employerHome(pane) {
+  let filter = 'all';
   pane.innerHTML = `<div class="bento-banner">
       <div>
         <h1>${esc(L('hiUser'))}, ${esc(session.name)}</h1>
@@ -1341,19 +1351,49 @@ async function employerHome(pane) {
       </div>
       <button class="volt-btn" id="goPost">${esc(L('postJobBtn'))}</button>
     </div>
-    <div class="stats" id="stats" style="margin-bottom:18px;"></div>
-    <h3>${esc(L('recentBookings'))}</h3>
+    <div class="stats" id="stats" style="margin-bottom:16px;"></div>
+    <div class="row" style="margin-bottom:10px;">
+      <h3 style="margin:0;">${esc(L('recentBookings'))}</h3>
+      <div class="chips" style="margin-bottom:0;" id="empFilter">
+        <button type="button" class="chip on" data-ef="all">${esc(L('filterAll'))}</button>
+        <button type="button" class="chip" data-ef="pending">${esc(L('filterPending'))}</button>
+        <button type="button" class="chip" data-ef="accepted">${esc(L('status_accepted'))}</button>
+        <button type="button" class="chip" data-ef="completed">${esc(L('filterCompleted'))}</button>
+      </div>
+    </div>
     <div id="list" class="stack-list"></div>`;
   $('goPost').onclick = () => goTab('post');
+
+  let allBookings = [];
+  const renderList = () => {
+    const filtered = allBookings.filter((b) => {
+      const st = b.status || 'booked';
+      if (filter === 'pending') return st === 'booked' || st === 'invited';
+      if (filter === 'accepted') return st === 'accepted';
+      if (filter === 'completed') return st === 'completed';
+      return true;
+    });
+    $('list').innerHTML = filtered.length
+      ? filtered.map((b) => employerBookingCard(b)).join('')
+      : empty(L('noEmpBookings'));
+    bindEmployerBookingActions($('list'), () => employerHome(pane));
+  };
+
+  $('empFilter').querySelectorAll('[data-ef]').forEach((c) => {
+    c.onclick = () => {
+      filter = c.dataset.ef;
+      $('empFilter').querySelectorAll('[data-ef]').forEach((x) => x.classList.toggle('on', x === c));
+      renderList();
+    };
+  });
+
   try {
     const d = await api(`/api/dashboard?userId=${session.id}`);
     $('stats').innerHTML = stat(L('openJobsStat'), d.stats.open)
       + stat(L('totalJobsStat'), d.stats.total)
       + stat(L('workersBookedStat'), d.stats.bookings);
-    $('list').innerHTML = d.bookings.length
-      ? d.bookings.slice(0, 8).map((b) => employerBookingCard(b)).join('')
-      : empty(L('noEmpBookings'));
-    bindEmployerBookingActions($('list'), () => employerHome(pane));
+    allBookings = d.bookings || [];
+    renderList();
   } catch (err) { showError(pane, err); }
 }
 
@@ -1376,8 +1416,19 @@ function employerBookingCard(b) {
         <a class="wa-btn" href="${waUrl(b.worker.phone, `Namaste ${b.worker.name}, regarding "${b.job.title}" on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬 ${esc(L('whatsapp'))}</a>
         ${st === 'booked' ? `<button class="green-btn small" data-bstatus="${b.id}:accepted">${esc(L('accept'))}</button>
           <button class="danger-btn small" data-bstatus="${b.id}:rejected">${esc(L('reject'))}</button>` : ''}
-        ${st === 'accepted' || st === 'booked' ? `<button class="soft-btn small" data-complete="${b.id}">${esc(L('markDone'))}</button>` : ''}
+        ${(st === 'accepted' || st === 'booked') ? `<button class="soft-btn small" data-open-rate="${b.id}">${esc(L('markDone'))}</button>` : ''}
         ${b.rating ? `<span class="pill star">Rated ★ ${b.rating}</span>` : ''}
+      </div>
+    </div>
+    <div class="rate-box hidden" id="rate-${b.id}">
+      <div class="star-picker" data-stars="${b.id}" data-val="5">
+        <span class="small" style="font-weight:700;">${esc(L('ratePrompt'))}</span>
+        ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn ${n === 5 ? 'on' : ''}" data-star="${n}">★ ${n}</button>`).join('')}
+      </div>
+      <input id="rev-${b.id}" placeholder="${esc(L('reviewPlaceholder'))}">
+      <div class="actions-col">
+        <button type="button" class="green-btn small" data-submit-rate="${b.id}">✅ ${esc(L('submitRating'))}</button>
+        <button type="button" class="ghost small" data-cancel-rate="${b.id}">${esc(L('cancel'))}</button>
       </div>
     </div>
   </article>`;
@@ -1393,13 +1444,35 @@ function bindEmployerBookingActions(container, reload) {
       } catch (err) { alert(err.message); }
     };
   });
-  container.querySelectorAll('[data-complete]').forEach((btn) => {
+  container.querySelectorAll('[data-open-rate]').forEach((btn) => {
+    btn.onclick = () => {
+      const box = document.getElementById(`rate-${btn.dataset.openRate}`);
+      if (box) box.classList.toggle('hidden');
+    };
+  });
+  container.querySelectorAll('[data-cancel-rate]').forEach((btn) => {
+    btn.onclick = () => {
+      const box = document.getElementById(`rate-${btn.dataset.cancelRate}`);
+      if (box) box.classList.add('hidden');
+    };
+  });
+  container.querySelectorAll('[data-stars]').forEach((picker) => {
+    picker.querySelectorAll('[data-star]').forEach((sb) => {
+      sb.onclick = () => {
+        picker.dataset.val = sb.dataset.star;
+        picker.querySelectorAll('[data-star]').forEach((x) => x.classList.toggle('on', Number(x.dataset.star) <= Number(sb.dataset.star)));
+      };
+    });
+  });
+  container.querySelectorAll('[data-submit-rate]').forEach((btn) => {
     btn.onclick = async () => {
-      const raw = prompt(L('ratePrompt'), '5');
-      if (raw === null) return;
-      const rating = Math.min(5, Math.max(1, Number(raw) || 5));
+      const id = btn.dataset.submitRate;
+      const picker = container.querySelector(`[data-stars="${id}"]`);
+      const rating = Math.min(5, Math.max(1, Number(picker && picker.dataset.val) || 5));
+      const revEl = document.getElementById(`rev-${id}`);
+      const review = revEl ? revEl.value.trim() : '';
       try {
-        await api(`/api/bookings/${btn.dataset.complete}/status`, 'POST', { userId: session.id, status: 'completed', rating });
+        await api(`/api/bookings/${id}/status`, 'POST', { userId: session.id, status: 'completed', rating, review });
         reload();
       } catch (err) { alert(err.message); }
     };
@@ -1407,37 +1480,86 @@ function bindEmployerBookingActions(container, reload) {
 }
 
 async function myJobs(pane) {
-  pane.innerHTML = `<div id="list" class="stack-list"></div>`;
-  try {
-    const { jobs } = await api(`/api/jobs/mine?userId=${session.id}`);
-    $('list').innerHTML = jobs.length ? jobs.map((j) => `<article class="card">
+  let jobFilter = 'all';
+  pane.innerHTML = `<div class="row" style="margin-bottom:12px;">
+      <div class="chips" style="margin-bottom:0;" id="jobFilter">
+        <button type="button" class="chip on" data-jf="all">${esc(L('filterAll'))}</button>
+        <button type="button" class="chip" data-jf="open">${esc(L('status_open'))}</button>
+        <button type="button" class="chip" data-jf="closed">${esc(L('status_closed'))}</button>
+      </div>
+      <button type="button" class="volt-btn small" id="myJobsPost">${esc(L('postJobBtn'))}</button>
+    </div>
+    <div id="list" class="stack-list"></div>`;
+  $('myJobsPost').onclick = () => goTab('post');
+
+  let allJobs = [];
+  const renderJobs = () => {
+    const shown = allJobs.filter((j) => jobFilter === 'all' || j.status === jobFilter);
+    $('list').innerHTML = shown.length ? shown.map((j) => `<article class="card">
       <div class="row">
         <h3>${skillInfo(j.skill).icon} ${esc(j.title)}</h3>
         <span class="pill ${esc(j.status)}">${esc(L('status_' + j.status))}</span>
       </div>
-      <p class="muted" style="margin:4px 0;">${esc(skillLabel(j.skill))} · ${esc(j.area)} · ${esc(j.pay)}/${esc(j.payType || 'day')} · ${j.bookedCount}/${j.slots}</p>
+      <p class="muted" style="margin:4px 0;">${esc(skillLabel(j.skill))} · 📍 ${esc(j.area)} · <b>${esc(j.pay)}</b>/${esc(j.payType || 'day')}${j.shift ? ' · 🕒 ' + esc(j.shift) : ''}${j.date ? ' · 📅 ' + esc(j.date) : ''} · 👥 ${j.bookedCount}/${j.slots}</p>
       ${j.workers.map((w) => `<div class="row sub">
         <span><b>${esc(w.name)}</b> · ${esc(skillLabel(w.skill))} · <span class="pill star">${w.ratingCount ? '★ ' + w.rating : 'New'}</span> <span class="pill ${esc(w.status)}">${esc(L('status_' + w.status))}</span></span>
         <div class="actions-col">
           <a class="call" href="tel:${esc(w.phone)}">📞 ${esc(L('call'))}</a>
           <a class="wa-btn" href="${waUrl(w.phone, `Namaste ${w.name}, regarding "${j.title}" on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬</a>
-          ${w.status === 'booked' ? `<button class="green-btn small" data-bstatus="${w.bookingId}:accepted">${esc(L('accept'))}</button>` : ''}
-          ${w.status !== 'completed' && w.status !== 'rejected' ? `<button class="soft-btn small" data-complete="${w.bookingId}">${esc(L('markDone'))}</button>` : ''}
+          ${w.status === 'booked' ? `<button class="green-btn small" data-bstatus="${w.bookingId}:accepted">${esc(L('accept'))}</button>
+            <button class="danger-btn small" data-bstatus="${w.bookingId}:rejected">${esc(L('reject'))}</button>` : ''}
+          ${(w.status !== 'completed' && w.status !== 'rejected') ? `<button class="soft-btn small" data-open-rate="${w.bookingId}">${esc(L('markDone'))}</button>` : ''}
+        </div>
+        <div class="rate-box hidden" id="rate-${w.bookingId}">
+          <div class="star-picker" data-stars="${w.bookingId}" data-val="5">
+            <span class="small" style="font-weight:700;">${esc(L('ratePrompt'))}</span>
+            ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn ${n === 5 ? 'on' : ''}" data-star="${n}">★ ${n}</button>`).join('')}
+          </div>
+          <input id="rev-${w.bookingId}" placeholder="${esc(L('reviewPlaceholder'))}">
+          <div class="actions-col">
+            <button type="button" class="green-btn small" data-submit-rate="${w.bookingId}">✅ ${esc(L('submitRating'))}</button>
+            <button type="button" class="ghost small" data-cancel-rate="${w.bookingId}">${esc(L('cancel'))}</button>
+          </div>
         </div>
       </div>`).join('')}
-      ${j.status === 'open' ? `<button class="ghost small" style="margin-top:10px;" data-close="${j.id}">${esc(L('closeJob'))}</button>` : ''}
+      <div class="actions-col" style="margin-top:10px;">
+        ${j.status === 'open'
+          ? `<button class="ghost small" data-close="${j.id}">${esc(L('closeJob'))}</button>`
+          : `<button class="soft-btn small" data-reopen="${j.id}">${esc(L('reopenJob'))}</button>`}
+      </div>
     </article>`).join('') : empty(L('noEmpBookings'));
 
     bindEmployerBookingActions($('list'), () => myJobs(pane));
-    pane.querySelectorAll('[data-close]').forEach((b) => {
+    $('list').querySelectorAll('[data-close]').forEach((b) => {
       b.onclick = async () => {
-        if (!confirm('Close this job?')) return;
         try {
           await api(`/api/jobs/${b.dataset.close}/close`, 'POST', { userId: session.id });
           myJobs(pane);
         } catch (err) { alert(err.message); }
       };
     });
+    $('list').querySelectorAll('[data-reopen]').forEach((b) => {
+      b.onclick = async () => {
+        try {
+          await api(`/api/jobs/${b.dataset.reopen}/reopen`, 'POST', { userId: session.id });
+          myJobs(pane);
+        } catch (err) { alert(err.message); }
+      };
+    });
+  };
+
+  $('jobFilter').querySelectorAll('[data-jf]').forEach((c) => {
+    c.onclick = () => {
+      jobFilter = c.dataset.jf;
+      $('jobFilter').querySelectorAll('[data-jf]').forEach((x) => x.classList.toggle('on', x === c));
+      renderJobs();
+    };
+  });
+
+  try {
+    const { jobs } = await api(`/api/jobs/mine?userId=${session.id}`);
+    allJobs = jobs || [];
+    renderJobs();
   } catch (err) { showError(pane, err); }
 }
 
@@ -1449,10 +1571,17 @@ async function workersDirectory(pane) {
     </div>
     <div id="wList" class="grid"></div>`;
   let skill = '';
+  let myOpenJobs = [];
   const load = async () => {
     try {
       const q = `userId=${session.id}&skill=${encodeURIComponent(skill)}&area=${encodeURIComponent($('wArea').value.trim())}`;
-      const { workers } = await api(`/api/workers?${q}`);
+      const [wRes, jRes] = await Promise.all([
+        api(`/api/workers?${q}`),
+        api(`/api/jobs/mine?userId=${session.id}`),
+      ]);
+      const workers = wRes.workers || [];
+      myOpenJobs = (jRes.jobs || []).filter((j) => j.status === 'open' && j.bookedCount < j.slots);
+
       $('wList').innerHTML = workers.length ? workers.map((w) => `<article class="card">
         <div class="row">
           <h3>${esc(w.name)}</h3>
@@ -1464,7 +1593,24 @@ async function workersDirectory(pane) {
           <a class="call" href="tel:${esc(w.phone)}">📞 ${esc(L('call'))}</a>
           <a class="wa-btn" href="${waUrl(w.phone, `Namaste ${w.name}, I found your profile on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬 ${esc(L('whatsapp'))}</a>
         </div>
+        ${myOpenJobs.length ? `<div class="invite-row">
+          <select id="inv-sel-${w.id}">${myOpenJobs.map((j) => `<option value="${j.id}">${esc(j.title)} (${esc(j.area)})</option>`).join('')}</select>
+          <button type="button" class="volt-btn small" data-invite="${w.id}">${esc(L('inviteToJob'))}</button>
+        </div>` : `<p class="muted small" style="margin:8px 0 0;">${esc(L('noOpenJobsToInvite'))}</p>`}
+        <p class="ok small" id="inv-ok-${w.id}"></p>
       </article>`).join('') : empty(L('noWorkers'));
+
+      $('wList').querySelectorAll('[data-invite]').forEach((btn) => {
+        btn.onclick = async () => {
+          const wid = btn.dataset.invite;
+          const jobId = $(`inv-sel-${wid}`).value;
+          try {
+            await api(`/api/jobs/${jobId}/invite`, 'POST', { userId: session.id, workerId: wid });
+            $(`inv-ok-${wid}`).textContent = L('invitedSent');
+            btn.disabled = true;
+          } catch (err) { alert(err.message); }
+        };
+      });
     } catch (err) { showError(pane, err); }
   };
   pane.querySelectorAll('.chip').forEach((c) => {
@@ -1480,8 +1626,18 @@ async function workersDirectory(pane) {
 }
 
 function postPane(pane) {
+  const templates = [
+    { label: '⚡ Electrician', title: 'Fix ceiling fans & wiring', skill: 'electrician', pay: 'Rs 700' },
+    { label: '🔧 Plumber', title: 'Bathroom & sink pipe repair', skill: 'plumber', pay: 'Rs 650' },
+    { label: '🎨 Painter', title: 'Room wall painting', skill: 'painter', pay: 'Rs 800' },
+    { label: '🚗 Driver', title: 'Local delivery driver', skill: 'driver', pay: 'Rs 900' },
+    { label: '🍳 Cook', title: 'Home / hotel cook', skill: 'cook', pay: 'Rs 600' },
+  ];
   pane.innerHTML = `<section class="card narrow-l">
-      <p class="muted" style="margin:0 0 14px;">${esc(L('postJobSub'))}</p>
+      <p class="muted" style="margin:0 0 10px;">${esc(L('postJobSub'))}</p>
+      <div class="chips" style="margin-bottom:14px;">
+        ${templates.map((tp, i) => `<button type="button" class="chip" data-tpl="${i}">${tp.label}</button>`).join('')}
+      </div>
       <form id="jobForm" class="stack">
       <label>${esc(L('jobTitleLabel'))}<input name="title" required placeholder="e.g. Fix 3 ceiling fans"></label>
       <div class="form-grid">
@@ -1502,17 +1658,35 @@ function postPane(pane) {
       </div>
       <label>${esc(L('slotsLabel'))}<input name="slots" type="number" min="1" max="20" value="1"></label>
       <button class="volt-btn">${esc(L('postSubmit'))}</button>
-      <p class="err" id="err"></p><p class="ok" id="ok"></p>
+      <p class="err" id="err"></p>
+      <div class="row hidden" id="postDoneRow">
+        <p class="ok" id="ok" style="margin:0;"></p>
+        <button type="button" class="soft-btn small" id="goMyJobs">${esc(L('viewMyJobs'))}</button>
+      </div>
     </form></section>`;
+
+  pane.querySelectorAll('[data-tpl]').forEach((btn) => {
+    btn.onclick = () => {
+      const tp = templates[Number(btn.dataset.tpl)];
+      const f = $('jobForm');
+      f.title.value = tp.title;
+      f.skill.value = tp.skill;
+      f.pay.value = tp.pay;
+    };
+  });
+  $('goMyJobs').onclick = () => goTab('jobs');
+
   $('jobForm').onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
     $('err').textContent = '';
     $('ok').textContent = '';
+    $('postDoneRow').classList.add('hidden');
     try {
       await api('/api/jobs', 'POST', { ...f, userId: session.id });
       e.target.reset();
       $('ok').textContent = L('jobPosted');
+      $('postDoneRow').classList.remove('hidden');
     } catch (err) { $('err').textContent = err.message; }
   };
 }
