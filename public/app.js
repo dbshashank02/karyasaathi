@@ -852,6 +852,7 @@ function workerShell() {
         <h2 class="topbar-title" id="topTitle"></h2>
       </div>
       <div class="nav-controls">
+        <button type="button" class="soft-btn small" data-tab="skills">🎓 Skills</button>
         ${langButtonsHtml()}
         <button type="button" class="icon-btn" data-theme-toggle="1" aria-label="Toggle theme">◐</button>
         <button type="button" class="ghost small" id="topOut">${esc(L('signOut'))}</button>
