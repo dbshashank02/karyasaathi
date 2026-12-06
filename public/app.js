@@ -6,7 +6,10 @@ const bottomNav = document.getElementById('bottomNav');
 const voiceBanner = document.getElementById('voiceBanner');
 const $ = (id) => document.getElementById(id);
 
-let session = JSON.parse(localStorage.getItem('kaam_session') || 'null');
+let session = null;
+try { session = JSON.parse(localStorage.getItem('kaam_session') || 'null'); } catch {}
+// Sessions saved before signed tokens existed can't call the API anymore
+if (session && !session.token) { session = null; localStorage.removeItem('kaam_session'); }
 let lang = localStorage.getItem('kaam_lang') || (session && session.lang) || 'en';
 let dark = localStorage.getItem('kaam_dark') === '1';
 let autoSpeakPage = localStorage.getItem('kaam_autospeak') === '1';
@@ -73,11 +76,38 @@ const LOGO_SVG = `<svg class="brand-logo" viewBox="0 0 32 32" fill="none" aria-h
   <defs><linearGradient id="ksg2" x1="0" y1="0" x2="32" y2="32"><stop stop-color="#84cc16"/><stop offset="1" stop-color="#22c55e"/></linearGradient></defs>
 </svg>`;
 
+const authHeaders = () => (session && session.token ? { Authorization: `Bearer ${session.token}` } : {});
+const withToken = (url) => (session && session.token ? `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(session.token)}` : url);
+
+function saveSession(next) {
+  // Keep the signed token when the server sends a fresh user object without one
+  session = next ? { ...next, token: next.token || (session && session.token) } : null;
+  if (session) localStorage.setItem('kaam_session', JSON.stringify(session));
+  else localStorage.removeItem('kaam_session');
+}
+
 async function api(url, method = 'GET', body) {
-  const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new Error(L('networkError'));
+  }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Something went wrong. Please try again.');
+  if (res.status === 401 && session && !url.startsWith('/api/auth/')) {
+    // Session expired or from an older version without a token: send the user back to sign in.
+    setTimeout(logout, 0);
+  }
+  if (!res.ok) throw new Error(data.error || L('genericError'));
   return data;
+}
+
+function toast(text, ms = 3500) {
+  showVoiceBanner(`<strong>${esc(text)}</strong>`, ms);
 }
 
 function stopSpeech() {
@@ -156,7 +186,7 @@ async function speakText(text) {
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify(payload),
       signal: ctrl.signal,
     });
@@ -289,8 +319,7 @@ async function setLanguage(nextLang) {
   lang = nextLang;
   localStorage.setItem('kaam_lang', lang);
   if (session) {
-    session.lang = lang;
-    localStorage.setItem('kaam_session', JSON.stringify(session));
+    saveSession({ ...session, lang });
     api('/api/user/lang', 'PUT', { userId: session.id, lang }).catch(() => {});
   }
   show();
@@ -362,7 +391,7 @@ function logout() {
   currentTab = 'home';
   tabHistory = [];
   preLoginStack = ['home'];
-  localStorage.removeItem('kaam_session');
+  saveSession(null);
   show();
 }
 
@@ -526,7 +555,7 @@ function workerVoiceKycView() {
   let promptMsg = L('kycAskName');
   let cancelled = false;
   let usingLlm = false;
-  const guestId = `guest-${Math.random().toString(36).slice(2, 10)}`;
+  const guestId = `guest-${(crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now()).replace(/[^a-z0-9]/gi, '').slice(0, 32)}`;
 
   let gEs = null;
   let gPoll = null;
@@ -561,7 +590,7 @@ function workerVoiceKycView() {
       <div class="kyc-steps">
         <div class="kyc-step ${step === 'name' ? 'active' : 'done'}">${esc(L('kycStepName'))}</div>
         <div class="kyc-step ${step === 'phone' ? 'active' : (step === 'password' ? 'done' : '')}">${esc(L('kycStepPhone'))}</div>
-        <div class="kyc-step ${step === 'password' ? 'active' : ''}">3. Password</div>
+        <div class="kyc-step ${step === 'password' ? 'active' : ''}">${esc(L('kycStepPassword'))}</div>
       </div>
       <div class="kyc-prompt-box">
         <p class="kyc-prompt-text" id="kycPrompt">${esc(promptMsg)}</p>
@@ -574,7 +603,7 @@ function workerVoiceKycView() {
         </div>
       </div>
       <form id="kycFallback" class="chatbar" style="margin-top:14px;">
-        <input id="kycInput" type="${step === 'password' ? 'password' : 'text'}" placeholder="${esc(step === 'password' ? 'Enter password (min 4 chars)' : L('kycFallbackPlaceholder'))}" autocomplete="off">
+        <input id="kycInput" type="${step === 'password' ? 'password' : 'text'}" placeholder="${esc(step === 'password' ? L('passwordPlaceholder') : L('kycFallbackPlaceholder'))}" autocomplete="off">
         <button class="volt-btn">${esc(L('send'))}</button>
       </form>
       <p class="err" id="kycErr"></p>
@@ -622,8 +651,7 @@ function workerVoiceKycView() {
     stopListening();
     await new Promise((r) => setTimeout(r, 900));
     await endKoalaCall();
-    session = userObj;
-    localStorage.setItem('kaam_session', JSON.stringify(session));
+    saveSession(userObj);
     currentTab = 'home';
     tabHistory = [];
     show();
@@ -730,12 +758,12 @@ function workerVoiceKycView() {
       if (digits.length < 7) return askAndListen(L('kycBadPhone'));
       kycPhone = digits;
       step = 'password';
-      return askAndListen('Please say or enter your password (at least 4 characters).');
+      return askAndListen(L('kycAskPassword'));
     }
 
     if (step === 'password') {
       const pw = String(raw || '').trim();
-      if (pw.length < 4) return askAndListen('Password must be at least 4 characters. Please try again.');
+      if (pw.length < 4) return askAndListen(L('passwordTooShort'));
       try {
         let userObj;
         try {
@@ -778,14 +806,14 @@ function manualLoginView(role) {
         <h2 style="margin:0; font-size:19px;">${role === 'worker' ? '👷 ' + esc(L('workerSignIn')) : '🏢 ' + esc(L('employerSignIn'))}</h2>
       </div>
       <div class="chips" style="margin-bottom:14px;">
-        <button type="button" class="chip ${mode === 'login' ? 'on' : ''}" id="modeLogin">Sign In</button>
-        <button type="button" class="chip ${mode === 'register' ? 'on' : ''}" id="modeReg">Create Account</button>
+        <button type="button" class="chip ${mode === 'login' ? 'on' : ''}" id="modeLogin">${esc(L('signIn'))}</button>
+        <button type="button" class="chip ${mode === 'register' ? 'on' : ''}" id="modeReg">${esc(L('createAccount'))}</button>
       </div>
       <form id="authForm" class="stack">
         ${mode === 'register' ? `<label>${esc(L('yourName'))}<input name="name" value="${esc(formName)}" required autocomplete="name" placeholder="e.g. Ravi Kumar"></label>` : ''}
         <label>${esc(L('mobileNum'))}<input name="phone" value="${esc(formPhone)}" inputmode="tel" required autocomplete="tel" placeholder="9876543210"></label>
-        <label>Password<input name="password" type="password" minlength="4" required autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" placeholder="••••"></label>
-        <button class="volt-btn" id="authSubmit">${mode === 'login' ? 'Sign In' : 'Create Account'}</button>
+        <label>${esc(L('passwordLabel'))}<input name="password" type="password" minlength="4" required autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" placeholder="••••"></label>
+        <button class="volt-btn" id="authSubmit">${esc(mode === 'login' ? L('signIn') : L('createAccount'))}</button>
         <p class="err" id="err"></p>
       </form>
     </section>`;
@@ -802,23 +830,23 @@ function manualLoginView(role) {
       $('err').textContent = '';
       const btn = $('authSubmit');
       btn.disabled = true;
-      btn.textContent = mode === 'login' ? 'Signing in...' : 'Creating account...';
+      btn.textContent = mode === 'login' ? L('signingIn') : L('creatingAccount');
       try {
-        session = await api(mode === 'login' ? '/api/auth/login' : '/api/auth/register', 'POST', {
+        const userObj = await api(mode === 'login' ? '/api/auth/login' : '/api/auth/register', 'POST', {
           role,
           name: formName,
           phone: formPhone,
           password,
           lang,
         });
-        localStorage.setItem('kaam_session', JSON.stringify(session));
+        saveSession(userObj);
         currentTab = 'home';
         tabHistory = [];
         show();
       } catch (err) {
         $('err').textContent = err.message;
         btn.disabled = false;
-        btn.textContent = mode === 'login' ? 'Sign In' : 'Create Account';
+        btn.textContent = mode === 'login' ? L('signIn') : L('createAccount');
       }
     };
   };
@@ -945,7 +973,7 @@ function connectUserEvents() {
     startEventPolling();
     return;
   }
-  eventSource = new EventSource(`/api/events?userId=${encodeURIComponent(session.id)}`);
+  eventSource = new EventSource(withToken(`/api/events?userId=${encodeURIComponent(session.id)}`));
   eventSource.onmessage = (ev) => {
     try { applyUiAction(JSON.parse(ev.data)); } catch {}
   };
@@ -1042,9 +1070,8 @@ function applyUiAction(a) {
   if (!a || !a.type || !session) return;
   if (a.type === 'set_lang') {
     lang = a.lang;
-    session.lang = lang;
     localStorage.setItem('kaam_lang', lang);
-    localStorage.setItem('kaam_session', JSON.stringify(session));
+    saveSession({ ...session, lang });
     show();
   } else if (a.type === 'toggle_theme') {
     dark = !dark;
@@ -1070,6 +1097,7 @@ function applyUiAction(a) {
     if (a.message) showVoiceBanner(`🔔 <strong>${esc(a.message)}</strong>`, 8000);
     if (session.role === 'employer') employerTab(currentTab, $('pane'));
   } else if (a.type === 'booked' || a.type === 'cancelled' || a.type === 'refresh') {
+    if (a.message) toast(`🔔 ${a.message}`, 7000);
     if (session.role === 'employer') {
       employerTab(currentTab, $('pane'));
     } else if (currentTab === 'home') {
@@ -1232,8 +1260,7 @@ async function refreshWorkerHome() {
     const d = await api(`/api/dashboard?userId=${session.id}`);
     if (mySeq !== navSeq) return;
     if (d.user) {
-      session = { ...session, ...d.user };
-      localStorage.setItem('kaam_session', JSON.stringify(session));
+      saveSession({ ...session, ...d.user });
       const hMeta = $('heroWorkMeta');
       if (hMeta) {
         const ks = typeof d.user.karyaScore === 'number' ? d.user.karyaScore.toFixed(2) : '3.00';
@@ -1368,7 +1395,7 @@ function bindJobCards(container, onBooked) {
         b.textContent = L('bookedBtn');
         b.disabled = true;
         if (onBooked) onBooked();
-      } catch (err) { alert(err.message); }
+      } catch (err) { toast(`⚠️ ${err.message}`); }
     };
   });
 }
@@ -1425,9 +1452,7 @@ async function workerBookings(pane) {
     const { bookings } = await api(`/api/bookings?userId=${session.id}`);
     if (mySeq !== navSeq) return;
     $('list').innerHTML = bookings.length ? bookings.map((b) => {
-      const statusText = b.status === 'completion_requested'
-        ? '⏳ Waiting Employer Confirm'
-        : (b.status === 'no_show' ? 'No-Show' : L('status_' + (b.status || 'booked')));
+      const statusText = L('status_' + (b.status || 'booked'));
       return `<article class="card stack">
         <div class="row">
           <div class="job-head-pic">
@@ -1448,8 +1473,8 @@ async function workerBookings(pane) {
           <a class="wa-btn" href="${waUrl(b.employer.phone, `Namaste ${b.employer.name}, I booked "${b.job.title}" on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬 ${esc(L('whatsapp'))}</a>
         </div>
         ${b.status === 'invited' ? `<button class="green-btn small" data-accept-offer="${b.id}">✅ ${esc(L('acceptOffer'))}</button>` : ''}
-        ${(b.status === 'accepted' || b.status === 'booked') ? `<button class="volt-btn small" data-worker-done="${b.id}">✅ Work is Done</button>` : ''}
-        ${(b.status !== 'completed' && b.status !== 'no_show') ? `<button class="danger-btn small" data-cancel="${b.id}">${esc(L('cancel'))}</button>` : ''}
+        ${(b.status === 'accepted' || b.status === 'booked') ? `<button class="volt-btn small" data-worker-done="${b.id}">✅ ${esc(L('workDoneBtn'))}</button>` : ''}
+        ${!['completed', 'no_show', 'rejected'].includes(b.status) ? `<button class="danger-btn small" data-cancel-status="${esc(b.status)}" data-cancel="${b.id}">${esc(L('cancel'))}</button>` : ''}
       </article>`;
     }).join('') : empty(L('noBookings'));
 
@@ -1465,31 +1490,31 @@ async function workerBookings(pane) {
         try {
           await api(`/api/bookings/${b.dataset.acceptOffer}/accept`, 'POST', { userId: session.id });
           workerBookings(pane);
-        } catch (err) { alert(err.message); }
+        } catch (err) { toast(`⚠️ ${err.message}`); }
       };
     });
     pane.querySelectorAll('[data-worker-done]').forEach((b) => {
       b.onclick = async () => {
         b.disabled = true;
-        b.textContent = 'Sending...';
+        b.textContent = L('sending');
         try {
           await api(`/api/bookings/${b.dataset.workerDone}/worker-done`, 'POST', { userId: session.id });
-          showVoiceBanner('✅ <strong>Confirmation sent to employer!</strong>', 5000);
+          toast(`✅ ${L('confirmSent')}`, 5000);
           workerBookings(pane);
         } catch (err) {
           b.disabled = false;
-          b.textContent = '✅ Work is Done';
-          alert(err.message);
+          b.textContent = `✅ ${L('workDoneBtn')}`;
+          toast(`⚠️ ${err.message}`);
         }
       };
     });
     pane.querySelectorAll('[data-cancel]').forEach((b) => {
       b.onclick = async () => {
-        if (!confirm('Cancel this booking?')) return;
+        if (!confirm(b.dataset.cancelStatus === 'accepted' ? L('confirmCancelAccepted') : L('confirmCancel'))) return;
         try {
           await api(`/api/bookings/${b.dataset.cancel}?userId=${session.id}`, 'DELETE');
           workerBookings(pane);
-        } catch (err) { alert(err.message); }
+        } catch (err) { toast(`⚠️ ${err.message}`); }
       };
     });
   } catch (err) { if (mySeq === navSeq) showError(pane, err); }
@@ -1600,7 +1625,7 @@ async function profilePane(pane) {
           <div>
             <h3 style="margin-bottom:8px;">${esc(L('tapYears'))}</h3>
             <div class="chips" style="margin-bottom:0;">
-              ${['1', '2', '3', '5', '8'].map((y) => `<button type="button" class="chip ${selExp === y ? 'on' : ''}" data-pexp="${y}">${y === '8' ? '8+' : y} yrs</button>`).join('')}
+              ${['1', '2', '3', '5', '8'].map((y) => `<button type="button" class="chip ${selExp === y ? 'on' : ''}" data-pexp="${y}">${y === '8' ? '8+' : y} ${esc(L('yrs'))}</button>`).join('')}
             </div>
           </div>
 
@@ -1622,8 +1647,7 @@ async function profilePane(pane) {
         $('err').textContent = '';
         try {
           const updated = await api('/api/profile', 'PUT', { userId: session.id, skill: selSkill, area: selArea.trim(), experience: selExp });
-          session.profile = updated.profile || { skill: selSkill, area: selArea.trim(), experience: selExp };
-          localStorage.setItem('kaam_session', JSON.stringify(session));
+          saveSession({ ...session, profile: updated.profile || { skill: selSkill, area: selArea.trim(), experience: selExp } });
           savedMsg = L('profileSaved');
           renderProfile();
         } catch (err) { $('err').textContent = err.message; }
@@ -1702,7 +1726,7 @@ async function skillsPane(pane) {
             loadLessons();
           } catch (err) {
             btn.disabled = false;
-            alert(err.message);
+            toast(`⚠️ ${err.message}`);
           }
         };
       });
@@ -1756,13 +1780,12 @@ async function skillsPane(pane) {
     try {
       const res = await api('/api/skills/complete', 'POST', {
         userId: session.id,
-        lessonId: `ai-${sk}-${Date.now()}`,
-        title: `AI Coach (${sk})`,
+        lessonId: `ai-${sk}`,
         method: 'ai_coach',
       });
       showVoiceBanner(`🤖 <strong>AI Coaching completed! Karya Score: ${res.karyaScore.toFixed(2)} / 5.0</strong>`, 5000);
       loadLessons();
-    } catch (err) { alert(err.message); }
+    } catch (err) { toast(`⚠️ ${err.message}`); }
   };
 
   loadLessons();
@@ -1864,7 +1887,7 @@ function renderRateBoxHtml(bookingId) {
 
 function employerBookingCard(b) {
   const st = b.status || 'booked';
-  const starTxt = b.worker.ratingCount > 0 ? `★ ${b.worker.rating} (${b.worker.completedJobs})` : 'New';
+  const starTxt = b.worker.ratingCount > 0 ? `★ ${b.worker.rating} (${b.worker.completedJobs})` : L('newWorker');
   const ksTxt = `Karya ${typeof b.worker.karyaScore === 'number' ? b.worker.karyaScore.toFixed(1) : '3.0'}/5`;
   return `<article class="card">
     <div class="row">
@@ -1874,7 +1897,7 @@ function employerBookingCard(b) {
           <span class="pill">${skillInfo(b.worker.skill).icon} ${esc(skillLabel(b.worker.skill))}</span>
           <span class="pill karya">${esc(ksTxt)}</span>
           <span class="pill star">${esc(starTxt)}</span>
-          <span class="pill ${esc(st)}">${esc(st === 'completion_requested' ? '🔔 Work Done — Confirm' : (st === 'no_show' ? 'No-Show' : L('status_' + st)))}</span>
+          <span class="pill ${esc(st)}">${esc(L('status_' + st))}</span>
         </div>
         <p class="muted" style="margin:4px 0 0;">${esc(b.job.title)} · ${esc(b.worker.area || b.job.area)}</p>
       </div>
@@ -1883,8 +1906,8 @@ function employerBookingCard(b) {
         <a class="wa-btn" href="${waUrl(b.worker.phone, `Namaste ${b.worker.name}, regarding "${b.job.title}" on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬 ${esc(L('whatsapp'))}</a>
         ${st === 'booked' ? `<button class="green-btn small" data-bstatus="${b.id}:accepted">${esc(L('accept'))}</button>
           <button class="danger-btn small" data-bstatus="${b.id}:rejected">${esc(L('reject'))}</button>` : ''}
-        ${st === 'accepted' ? `<button class="danger-btn small" data-bstatus="${b.id}:no_show">No-Show</button>` : ''}
-        ${(st === 'accepted' || st === 'booked' || st === 'completion_requested') ? `<button class="soft-btn small" data-open-rate="${b.id}">${st === 'completion_requested' ? '✅ Confirm & Rate' : esc(L('markDone'))}</button>` : ''}
+        ${st === 'accepted' ? `<button class="danger-btn small" data-bstatus="${b.id}:no_show">${esc(L('status_no_show'))}</button>` : ''}
+        ${(st === 'accepted' || st === 'booked' || st === 'completion_requested') ? `<button class="soft-btn small" data-open-rate="${b.id}">${esc(st === 'completion_requested' ? L('confirmAndRate') : L('markDone'))}</button>` : ''}
         ${b.rating ? `<span class="pill star">Rated ★ ${b.rating}</span>` : ''}
       </div>
     </div>
@@ -1899,7 +1922,7 @@ function bindEmployerBookingActions(container, reload) {
       try {
         await api(`/api/bookings/${id}/status`, 'POST', { userId: session.id, status });
         reload();
-      } catch (err) { alert(err.message); }
+      } catch (err) { toast(`⚠️ ${err.message}`); }
     };
   });
   container.querySelectorAll('[data-open-rate]').forEach((btn) => {
@@ -1940,7 +1963,7 @@ function bindEmployerBookingActions(container, reload) {
           onTime, paymentConfirmed, photoAccepted, disputed, invalidEvidence,
         });
         reload();
-      } catch (err) { alert(err.message); }
+      } catch (err) { toast(`⚠️ ${err.message}`); }
     };
   });
 }
@@ -1970,14 +1993,15 @@ async function myJobs(pane) {
       </div>
       <p class="muted" style="margin:4px 0;">${esc(skillLabel(j.skill))} · 📍 ${esc(j.area)} · <b>${esc(j.pay)}</b>/${esc(j.payType || 'day')}${j.shift ? ' · 🕒 ' + esc(j.shift) : ''}${j.date ? ' · 📅 ' + esc(j.date) : ''} · 👥 ${j.bookedCount}/${j.slots}</p>
       ${j.workers.map((w) => `<div class="row sub">
-        <span><b>${esc(w.name)}</b> · ${esc(skillLabel(w.skill))} · <span class="pill star">${w.ratingCount ? '★ ' + w.rating : 'New'}</span> <span class="pill ${esc(w.status)}">${esc(w.status === 'completion_requested' ? '🔔 Work Done — Confirm' : L('status_' + w.status))}</span></span>
+        <span><b>${esc(w.name)}</b> · ${esc(skillLabel(w.skill))} · <span class="pill star">${w.ratingCount ? '★ ' + w.rating : esc(L('newWorker'))}</span> <span class="pill ${esc(w.status)}">${esc(L('status_' + w.status))}</span></span>
         <div class="actions-col">
           <a class="call" href="tel:${esc(w.phone)}">📞 ${esc(L('call'))}</a>
           <a class="wa-btn" href="${waUrl(w.phone, `Namaste ${w.name}, regarding "${j.title}" on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬</a>
           ${w.status === 'booked' ? `<button class="green-btn small" data-bstatus="${w.bookingId}:accepted">${esc(L('accept'))}</button>
             <button class="danger-btn small" data-bstatus="${w.bookingId}:rejected">${esc(L('reject'))}</button>` : ''}
-          ${w.status === 'accepted' ? `<button class="danger-btn small" data-bstatus="${w.bookingId}:no_show">No-Show</button>` : ''}
-          ${(w.status !== 'completed' && w.status !== 'rejected' && w.status !== 'no_show') ? `<button class="soft-btn small" data-open-rate="${w.bookingId}">${esc(L('markDone'))}</button>` : ''}
+          ${w.status === 'accepted' ? `<button class="danger-btn small" data-bstatus="${w.bookingId}:no_show">${esc(L('status_no_show'))}</button>` : ''}
+          ${w.status === 'invited' ? `<button class="ghost small" data-bstatus="${w.bookingId}:rejected">${esc(L('withdrawInvite'))}</button>` : ''}
+          ${['booked', 'accepted', 'completion_requested'].includes(w.status) ? `<button class="soft-btn small" data-open-rate="${w.bookingId}">${esc(w.status === 'completion_requested' ? L('confirmAndRate') : L('markDone'))}</button>` : ''}
         </div>
         ${renderRateBoxHtml(w.bookingId)}
       </div>`).join('')}
@@ -1994,7 +2018,7 @@ async function myJobs(pane) {
         try {
           await api(`/api/jobs/${b.dataset.close}/close`, 'POST', { userId: session.id });
           myJobs(pane);
-        } catch (err) { alert(err.message); }
+        } catch (err) { toast(`⚠️ ${err.message}`); }
       };
     });
     $('list').querySelectorAll('[data-reopen]').forEach((b) => {
@@ -2002,7 +2026,7 @@ async function myJobs(pane) {
         try {
           await api(`/api/jobs/${b.dataset.reopen}/reopen`, 'POST', { userId: session.id });
           myJobs(pane);
-        } catch (err) { alert(err.message); }
+        } catch (err) { toast(`⚠️ ${err.message}`); }
       };
     });
     syncScreenState({
@@ -2060,11 +2084,11 @@ async function workersDirectory(pane) {
           <h3>${esc(w.name)}</h3>
           <div style="display:flex; gap:6px; align-items:center;">
             <span class="pill karya">Karya ${typeof w.karyaScore === 'number' ? w.karyaScore.toFixed(1) : '3.0'}/5</span>
-            <span class="pill star">${w.ratingCount ? '★ ' + w.rating : 'New'}</span>
+            <span class="pill star">${w.ratingCount ? '★ ' + w.rating : esc(L('newWorker'))}</span>
           </div>
         </div>
         <p style="margin:4px 0;">${skillInfo(w.skill).icon} <b>${esc(skillLabel(w.skill))}</b> · <span class="pill completed">✅ ${w.completedJobs || 0} ${esc(L('jobsDoneBadge'))}</span></p>
-        <p class="muted small" style="margin:2px 0;">📍 ${esc(w.area)} · ${esc(w.experience || 0)} yrs</p>
+        <p class="muted small" style="margin:2px 0;">📍 ${esc(w.area)} · ${esc(w.experience || 0)} ${esc(L('yrs'))}</p>
         ${(w.completedHistory && w.completedHistory.length) ? `<div class="sub" style="margin-top:6px;">
           <b class="small">📜 ${esc(L('workHistoryTitle'))}:</b>
           ${w.completedHistory.slice(0, 2).map((h) => `<div class="small muted">• ${esc(h.title)} (${esc(h.employerName)})${h.rating ? ` ★ ${h.rating}` : ''}</div>`).join('')}
@@ -2096,7 +2120,7 @@ async function workersDirectory(pane) {
             await api(`/api/jobs/${jobId}/invite`, 'POST', { userId: session.id, workerId: wid });
             $(`inv-ok-${wid}`).textContent = L('invitedSent');
             btn.disabled = true;
-          } catch (err) { alert(err.message); }
+          } catch (err) { toast(`⚠️ ${err.message}`); }
         };
       });
     } catch (err) { if (mySeq === navSeq) showError(pane, err); }

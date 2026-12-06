@@ -5,24 +5,47 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const crypto = require('crypto');
 
 const PORT = 3917;
 const BASE = `http://127.0.0.1:${PORT}`;
 const DATA = path.join(os.tmpdir(), `kaamsetu-test-${process.pid}.json`);
+const TOOL_SECRET = 'test-tool-secret';
+const sigFor = (id) => crypto.createHmac('sha256', TOOL_SECRET).update(`meta:${id}`).digest('hex');
 let proc;
 
+const tokens = new Map(); // userId -> session token
+
 async function call(method, url, body) {
-  const res = await fetch(BASE + url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const qId = new URL(BASE + url).searchParams.get('userId');
+  const id = (body && body.userId) || qId;
+  const headers = { 'Content-Type': 'application/json' };
+  if (tokens.has(id)) headers.Authorization = `Bearer ${tokens.get(id)}`;
+  const res = await fetch(BASE + url, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json();
+  if (data && data.token && data.id) tokens.set(data.id, data.token);
+  return { status: res.status, data };
+}
+
+// HeyKoala tool call using the per-user headers from that user's webhook config
+async function tool(headers, method, url, body) {
+  const res = await fetch(BASE + url, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  });
   return { status: res.status, data: await res.json() };
 }
 
+const webhook = (userId, extra = {}) => call('POST', '/api/heykoala/webhook', { metadata: { userId, lang: 'en', sig: sigFor(userId), ...extra } });
+
 before(async () => {
   proc = spawn(process.execPath, [path.join(__dirname, '..', 'lib', 'server.js')], {
-    env: { ...process.env, PORT: String(PORT), DATA_FILE: DATA, GEMINI_API_KEY: '', HEYKOALA_API_KEY: '' },
+    env: { ...process.env, PORT: String(PORT), DATA_FILE: DATA, GEMINI_API_KEY: '', HEYKOALA_API_KEY: '', TOOL_SECRET, PUBLIC_URL: '', KV_REST_API_URL: '', UPSTASH_REDIS_REST_URL: '' },
     stdio: 'ignore',
   });
   for (let i = 0; i < 50; i++) {
-    try { await fetch(BASE + '/api/jobs'); return; }
+    try { await fetch(BASE + '/api/health'); return; }
     catch { await new Promise((r) => setTimeout(r, 100)); }
   }
   throw new Error('server did not start');
@@ -182,7 +205,9 @@ test('Password auth, multilingual voice NLU, bookings, ratings, and worker direc
   assert.equal(tok.status, 200);
   assert.equal(tok.data.available, false);
 
-  const hook = await call('POST', '/api/heykoala/webhook', { metadata: { userId: kw.data.id, lang: 'en' } });
+  const badHook = await call('POST', '/api/heykoala/webhook', { metadata: { userId: kw.data.id, lang: 'en' } });
+  assert.equal(badHook.status, 401);
+  const hook = await webhook(kw.data.id);
   assert.equal(hook.status, 200);
   assert.equal(hook.data.stt_config.provider, 'sarvam');
   assert.equal(hook.data.llm_config.config.model, 'gemini-3.1-flash-lite');
@@ -190,23 +215,17 @@ test('Password auth, multilingual voice NLU, bookings, ratings, and worker direc
   assert.equal(hook.data.vad_config.activation_threshold, 0.65);
   assert.equal(hook.data.tools.length, 10);
 
-  const toolSecret = hook.data.tools[0].headers['x-tool-secret'];
+  const kwTools = hook.data.tools[0].headers;
+  assert.equal(kwTools['x-tool-user'], kw.data.id);
   const unauthTool = await call('GET', `/api/heykoala/tools/status?userId=${kw.data.id}`);
   assert.equal(unauthTool.status, 401);
 
-  const tJobsRes = await fetch(`${BASE}/api/heykoala/tools/jobs?userId=${kw.data.id}&skill=plumber`, {
-    headers: { 'x-tool-secret': toolSecret },
-  });
-  assert.equal(tJobsRes.status, 200);
-  const tJobs = await tJobsRes.json();
-  assert.equal(tJobs.jobs.length, 1);
+  const tJobs = await tool(kwTools, 'GET', `/api/heykoala/tools/jobs?userId=${kw.data.id}&skill=plumber`);
+  assert.equal(tJobs.status, 200);
+  assert.equal(tJobs.data.jobs.length, 1);
 
-  const tUiRes = await fetch(`${BASE}/api/heykoala/tools/ui`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-tool-secret': toolSecret },
-    body: JSON.stringify({ userId: kw.data.id, action: 'navigate', tab: 'bookings' }),
-  });
-  assert.equal(tUiRes.status, 200);
+  const tUi = await tool(kwTools, 'POST', '/api/heykoala/tools/ui', { userId: kw.data.id, action: 'navigate', tab: 'bookings' });
+  assert.equal(tUi.status, 200);
 
   // 13. Vercel polling queue, call_event_webhook, smart book_job by title, and api/index.js export
   const poll1 = await call('GET', `/api/events/poll?userId=${kw.data.id}`);
@@ -220,12 +239,8 @@ test('Password auth, multilingual voice NLU, bookings, ratings, and worker direc
   const ce = await call('POST', '/api/heykoala/events', { event: 'room_finished', participant_identity: kw.data.id });
   assert.equal(ce.status, 200);
 
-  const tBookRes = await fetch(`${BASE}/api/heykoala/tools/book`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-tool-secret': toolSecret },
-    body: JSON.stringify({ userId: kw.data.id, jobId: 'Bathroom pipe' }),
-  });
-  assert.equal(tBookRes.status, 200);
+  const tBook = await tool(kwTools, 'POST', '/api/heykoala/tools/book', { userId: kw.data.id, jobId: 'Bathroom pipe' });
+  assert.equal(tBook.status, 200);
 
   assert.equal(typeof require('../api/index.js'), 'function');
 
@@ -244,7 +259,7 @@ test('Password auth, multilingual voice NLU, bookings, ratings, and worker direc
   const dupInv = await call('POST', `/api/jobs/${invJob.data.id}/invite`, { userId: e.data.id, workerId: w2.data.id });
   assert.equal(dupInv.status, 409);
 
-  const invHook = await call('POST', '/api/heykoala/webhook', { metadata: { userId: w2.data.id, lang: 'en' } });
+  const invHook = await webhook(w2.data.id);
   assert.match(invHook.data.first_message, /invited you/);
 
   const accOffer = await call('POST', `/api/bookings/${inv.data.id}/accept`, { userId: w2.data.id });
@@ -265,13 +280,10 @@ test('Password auth, multilingual voice NLU, bookings, ratings, and worker direc
   });
   assert.equal(scW.status, 200);
 
-  const tScreenRes = await fetch(`${BASE}/api/heykoala/tools/screen?userId=${kw.data.id}`, {
-    headers: { 'x-tool-secret': toolSecret },
-  });
-  assert.equal(tScreenRes.status, 200);
-  const tScreen = await tScreenRes.json();
-  assert.equal(tScreen.screen.tab, 'jobs');
-  assert.equal(tScreen.screen.visibleItems[0].id, kJob.data.id);
+  const tScreen = await tool(kwTools, 'GET', `/api/heykoala/tools/screen?userId=${kw.data.id}`);
+  assert.equal(tScreen.status, 200);
+  assert.equal(tScreen.data.screen.tab, 'jobs');
+  assert.equal(tScreen.data.screen.visibleItems[0].id, kJob.data.id);
 
   const scEmp = await call('POST', '/api/screen-state', {
     userId: e.data.id,
@@ -285,29 +297,25 @@ test('Password auth, multilingual voice NLU, bookings, ratings, and worker direc
   });
   assert.equal(scEmp.status, 200);
 
-  const empHook = await call('POST', '/api/heykoala/webhook', { metadata: { userId: e.data.id, lang: 'en' } });
+  const empHook = await webhook(e.data.id);
   assert.equal(empHook.status, 200);
-  assert.equal(empHook.data.tools.length, 7);
+  assert.equal(empHook.data.tools.length, 8);
+  const empTools = empHook.data.tools[0].headers;
   assert.match(empHook.data.system_prompt, /Employer viewing Karthik/);
   assert.match(empHook.data.first_message, /Asha Hotel/);
 
-  const tInvRes = await fetch(`${BASE}/api/heykoala/tools/invite`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-tool-secret': toolSecret },
-    body: JSON.stringify({ userId: e.data.id, workerId: '1', jobId: invJob.data.id }),
-  });
-  assert.equal(tInvRes.status, 200);
-  const tInv = await tInvRes.json();
-  assert.equal(tInv.booking.status, 'invited');
+  // A worker's tool secret cannot act for the employer, even if the LLM passes the employer's id
+  const crossTool = await tool(kwTools, 'POST', '/api/heykoala/tools/post-job', { userId: e.data.id, title: 'x', area: 'y', pay: '1' });
+  assert.equal(crossTool.status, 401);
 
-  const tAccRes = await fetch(`${BASE}/api/heykoala/tools/accept`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-tool-secret': toolSecret },
-    body: JSON.stringify({ userId: w3.data.id }),
-  });
-  assert.equal(tAccRes.status, 200);
-  const tAcc = await tAccRes.json();
-  assert.equal(tAcc.booking.status, 'accepted');
+  const tInv = await tool(empTools, 'POST', '/api/heykoala/tools/invite', { userId: e.data.id, workerId: '1', jobId: invJob.data.id });
+  assert.equal(tInv.status, 200);
+  assert.equal(tInv.data.booking.status, 'invited');
+
+  const w3Tools = (await webhook(w3.data.id)).data.tools[0].headers;
+  const tAcc = await tool(w3Tools, 'POST', '/api/heykoala/tools/accept', { userId: w3.data.id });
+  assert.equal(tAcc.status, 200);
+  assert.equal(tAcc.data.booking.status, 'accepted');
 
   // 16. Guest single-LLM Voice Login with password (webhook + login-register + login-signin + no-store headers)
   const appJsRes = await fetch(BASE + '/app.js');
@@ -316,33 +324,29 @@ test('Password auth, multilingual voice NLU, bookings, ratings, and worker direc
 
   const guestId = 'guest-test123';
   await call('POST', '/api/screen-state', { userId: guestId, lang: 'en', screen: { tab: 'voiceKyc', summary: 'Voice login screen' } });
-  const loginHook = await call('POST', '/api/heykoala/webhook', { metadata: { userId: guestId, mode: 'login', lang: 'en' } });
+  const loginHook = await webhook(guestId, { mode: 'login' });
   assert.equal(loginHook.status, 200);
   assert.equal(loginHook.data.tools.length, 3);
   assert.match(loginHook.data.first_message, /password/i);
 
-  const lRegRes = await fetch(`${BASE}/api/heykoala/tools/login-register`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-tool-secret': toolSecret },
-    body: JSON.stringify({ guestId, name: 'Meena', phone: '9888777666', password: 'meena123', lang: 'en' }),
-  });
+  const guestTools = loginHook.data.tools[0].headers;
+  const lRegRes = await tool(guestTools, 'POST', '/api/heykoala/tools/login-register', { guestId, name: 'Meena', phone: '9888777666', password: 'meena123', lang: 'en' });
   assert.equal(lRegRes.status, 200);
-  const lReg = await lRegRes.json();
+  const lReg = lRegRes.data;
   assert.equal(lReg.user.name, 'Meena');
   assert.equal(lReg.user.kycMethod, 'voice');
+  assert.equal(lReg.user.token, undefined); // the session token only goes to the browser, never to the LLM
 
-  const lSignRes = await fetch(`${BASE}/api/heykoala/tools/login-signin`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-tool-secret': toolSecret },
-    body: JSON.stringify({ guestId: 'guest-test456', phone: '9888777666', password: 'meena123' }),
-  });
+  const guest2Tools = (await webhook('guest-test456', { mode: 'login' })).data.tools[0].headers;
+  const lSignRes = await tool(guest2Tools, 'POST', '/api/heykoala/tools/login-signin', { guestId: 'guest-test456', phone: '9888777666', password: 'meena123' });
   assert.equal(lSignRes.status, 200);
-  const lSign = await lSignRes.json();
-  assert.equal(lSign.user.id, lReg.user.id);
+  assert.equal(lSignRes.data.user.id, lReg.user.id);
 
   const guestPoll = await call('GET', `/api/events/poll?userId=${guestId}`);
   assert.equal(guestPoll.status, 200);
-  assert.ok(guestPoll.data.events.some((ev) => ev.type === 'voice_logged_in' && ev.user.name === 'Meena'));
+  const loggedIn = guestPoll.data.events.find((ev) => ev.type === 'voice_logged_in');
+  assert.equal(loggedIn.user.name, 'Meena');
+  assert.ok(loggedIn.user.token);
 
   // 17. Karya Score calculation, rehire bonus, penalties, and DB persistence
   const ksW = await call('POST', '/api/auth/register', { role: 'worker', name: 'KaryaTester', phone: '9777666555', password: 'test123' });
