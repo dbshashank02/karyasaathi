@@ -12,12 +12,12 @@ Zero-build Node.js + Vanilla JS application (only 1 runtime npm dependency: `@he
 karyasaathi/
 ├── lib/server.js        # HTTP server, REST API, SSE/poll events, HeyKoala webhooks & LLM tools, persistence
 ├── public/
-│   ├── index.html       # App shell, Firebase v11 ESM SDK, HeyKoala WebCall SDK (/vendor/heykoala.js), cache-busted scripts
+│   ├── index.html       # App shell, HeyKoala WebCall SDK (/vendor/heykoala.js), cache-busted scripts
 │   ├── app.js           # Single-page frontend (Pre-login, Worker mobile shell, Employer desktop/mobile shell, screen sync, voice locks)
 │   ├── i18n.js          # UI strings, skill labels/icons, and cities for en, hi, mr, ta, kn
 │   └── styles.css       # Light/dark theme, bottom nav with centered mic, bento employer layout, inline star rating UI
 ├── test/api.test.js     # End-to-end Node test suite (node --test)
-├── data.json            # Local JSON database (users, jobs, bookings) + demo seed data
+├── data.json            # Local JSON database (users, jobs, bookings)
 ├── api/index.js         # Serverless handler wrapper exporting lib/server.js
 └── package.json         # Scripts: build, start (node lib/server.js), test
 ```
@@ -56,22 +56,17 @@ To prevent two voices playing simultaneously:
 - In offline fallback `speakText()`, `<audio>` (`POST /api/tts` / `/api/auth/tts`) only resolves after `browserSpeak()` finishes if fallback is triggered, and `workerVoiceKycView()` uses `askSeq` + a `300ms` tail pause before opening `SpeechRecognition`.
 
 ### D. LLM Personas & Tools
-- **Guest Voice Login** (`mode: 'login'` / `guest-*`): `get_screen_state`, `request_login_otp`, `verify_login_otp` (pushes `kyc_progress` and `voice_logged_in` events).
+- **Guest Voice Login** (`mode: 'login'` / `guest-*`): `get_screen_state`, `register_worker` (`POST /api/heykoala/tools/login-register`), `login_worker` (`POST /api/heykoala/tools/login-signin`), pushing `voice_logged_in` event.
 - **Worker** (`role: 'worker'`): `get_screen_state`, `get_my_status`, `update_profile`, `search_jobs`, `book_job`, `accept_offer`, `cancel_booking`, `ui_control`.
 - **Employer** (`role: 'employer'`): `get_screen_state`, `get_employer_status`, `post_job`, `search_workers`, `invite_worker`, `manage_job` (`close`/`reopen`), `ui_control`.
 
 ---
 
-## 3. Authentication Flows
+## 3. Authentication Flow (Phone + Password)
 
-1. **Firebase Phone SMS OTP (Primary Login)**:
-   - `public/index.html` initializes Firebase JS SDK v11 (`forgex-d11e3`) and an invisible `#fb-recaptcha` container.
-   - `manualLoginView()` (Worker & Employer) and `workerVoiceKycView()` (fallback) call `signInWithPhoneNumber()` (auto-prefixing `+91` for 10-digit Indian numbers), confirm the 6-digit SMS code via `confirmationResult.confirm(otp)`, and send the `idToken` to `POST /api/auth/firebase`.
-   - `lib/server.js` verifies the `idToken` via `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${FIREBASE_API_KEY}`, extracts `phoneNumber`, upserts the user, and returns the session.
-   - *Firebase Console setup required*: Enable **Authentication → Sign-in method → Phone** and add your domain (e.g. `karyasaathi.onrender.com`, `localhost`) under **Authorized domains**.
-2. **Demo Quick-Login & Legacy OTP Endpoints**:
-   - `Demo Worker (Ravi)` and `Demo Employer (Asha Hotel)` use `POST /api/login` (kept intentionally until demo values are removed for production).
-   - `POST /api/auth/request-otp` and `POST /api/auth/verify-otp` remain available for automated tests and HeyKoala guest login tools.
+- **Registration (`POST /api/auth/register`)**: Accepts `{ role, name, phone, password, lang }`, validates unique `(role, phone)` (`409` on duplicate), hashes the password with Node's `crypto.scryptSync` + random 16-byte salt (`salt:hash` stored in `passwordHash`), saves the user to DB, and returns `201 publicUser(u)`.
+- **Sign In (`POST /api/auth/login`)**: Accepts `{ role, phone, password, lang }`, verifies `password` using `crypto.timingSafeEqual`, and returns `200 publicUser(u)` (or `401` on mismatch).
+- **UI**: `manualLoginView(role)` provides **Sign In** and **Create Account** tabs for both Worker and Employer; `workerVoiceKycView()` supports voice-guided **Name → Phone → Password** (or HeyKoala LLM `register_worker` / `login_worker`). Demo quick-login buttons and OTP endpoints have been removed.
 
 ---
 
@@ -105,7 +100,6 @@ In `lib/server.js`:
 | `HEYKOALA_API_KEY` | Required for HeyKoala WebCall live voice LLM & `/api/tts` |
 | `HEYKOALA_LLM_MODEL` | Optional override (default `gemini-3.1-flash-lite`) |
 | `PUBLIC_URL` | Optional public HTTPS base URL (needed on `localhost` with an HTTPS tunnel) |
-| `FIREBASE_API_KEY` | Firebase Web API key used by `POST /api/auth/firebase` |
 | `GEMINI_API_KEY` | Optional fallback LLM for text `/api/chat` when WebCall isn't active |
 | `UPSTASH_REDIS_REST_URL` / `TOKEN` | Persistent JSON store for production deployments (Render) |
 | `TOOL_SECRET` | Optional HMAC secret for HeyKoala tool endpoints |

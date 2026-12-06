@@ -33,21 +33,26 @@ after(() => {
   fs.rmSync(DATA, { force: true });
 });
 
-test('OTP login, multilingual voice NLU, bookings, ratings, and worker directory', async () => {
-  // 1. 4-digit Demo OTP login for worker
-  const otpReq = await call('POST', '/api/auth/request-otp', { role: 'worker', name: 'Ravi', phone: '9876543210', lang: 'hi' });
-  assert.equal(otpReq.status, 200);
-  assert.match(otpReq.data.demoOtp, /^\d{4}$/);
+test('Password auth, multilingual voice NLU, bookings, ratings, and worker directory', async () => {
+  // 1. Real phone + password registration & login for worker
+  const badPw = await call('POST', '/api/auth/register', { role: 'worker', name: 'Ravi', phone: '9876543210', password: '12', lang: 'hi' });
+  assert.equal(badPw.status, 400);
 
-  const badOtp = await call('POST', '/api/auth/verify-otp', { role: 'worker', name: 'Ravi', phone: '9876543210', otp: '0000' });
-  assert.equal(badOtp.status, 401);
+  const wReg = await call('POST', '/api/auth/register', { role: 'worker', name: 'Ravi', phone: '9876543210', password: 'pass123', lang: 'hi', method: 'voice' });
+  assert.equal(wReg.status, 201);
+  assert.equal(wReg.data.role, 'worker');
+  assert.equal(wReg.data.lang, 'hi');
+  assert.equal(wReg.data.passwordHash, undefined);
 
-  const w = await call('POST', '/api/auth/verify-otp', { role: 'worker', name: 'Ravi', phone: '9876543210', otp: otpReq.data.demoOtp, lang: 'hi', method: 'voice' });
+  const dupReg = await call('POST', '/api/auth/register', { role: 'worker', name: 'Ravi', phone: '9876543210', password: 'pass123' });
+  assert.equal(dupReg.status, 409);
+
+  const wrongLogin = await call('POST', '/api/auth/login', { role: 'worker', phone: '9876543210', password: 'wrong' });
+  assert.equal(wrongLogin.status, 401);
+
+  const w = await call('POST', '/api/auth/login', { role: 'worker', phone: '9876543210', password: 'pass123', lang: 'hi' });
   assert.equal(w.status, 200);
-  assert.equal(w.data.role, 'worker');
-  assert.equal(w.data.lang, 'hi');
-  assert.equal(w.data.kycVerified, true);
-  assert.equal(w.data.kycMethod, 'voice');
+  assert.equal(w.data.id, wReg.data.id);
 
   const ttsEmpty = await call('POST', '/api/auth/tts', { text: '', lang: 'hi' });
   assert.equal(ttsEmpty.status, 400);
@@ -63,8 +68,9 @@ test('OTP login, multilingual voice NLU, bookings, ratings, and worker directory
   assert.equal(saved.data.profile.experience, '5');
   assert.equal(saved.data.chatStep, 'done');
 
-  // 3. Employer login & job posting with capacity=1
-  const e = await call('POST', '/api/login', { role: 'employer', name: 'Asha Hotel', phone: '9000000001' });
+  // 3. Employer registration & job posting with capacity=1
+  const e = await call('POST', '/api/auth/register', { role: 'employer', name: 'Asha Hotel', phone: '9000000001', password: 'emp123' });
+  assert.equal(e.status, 201);
   const job = await call('POST', '/api/jobs', { userId: e.data.id, title: 'Fix pipes', skill: 'plumber', area: 'Pune Camp', pay: 'Rs 600', payType: 'day', slots: 1 });
   assert.equal(job.status, 201);
   assert.equal(job.data.slots, 1);
@@ -81,7 +87,8 @@ test('OTP login, multilingual voice NLU, bookings, ratings, and worker directory
   assert.equal(dup.status, 409);
 
   // Second worker blocked because slots=1 is full (400)
-  const w2 = await call('POST', '/api/login', { role: 'worker', name: 'Mohan', phone: '9876543211' });
+  const w2 = await call('POST', '/api/auth/register', { role: 'worker', name: 'Mohan', phone: '9876543211', password: 'mohan123' });
+  assert.equal(w2.status, 201);
   const full = await call('POST', '/api/bookings', { userId: w2.data.id, jobId: job.data.id });
   assert.equal(full.status, 400);
 
@@ -119,7 +126,7 @@ test('OTP login, multilingual voice NLU, bookings, ratings, and worker directory
   assert.equal(dir.data.workers[0].rating, 5);
 
   // 8. One-shot profile extraction in chat
-  const w3 = await call('POST', '/api/login', { role: 'worker', name: 'Karthik', phone: '9876543212', lang: 'en' });
+  const w3 = await call('POST', '/api/auth/register', { role: 'worker', name: 'Karthik', phone: '9876543212', password: 'kar123', lang: 'en' });
   const oneShot = await call('POST', '/api/chat', { userId: w3.data.id, message: 'I am electrician in Pune with 4 years experience' });
   assert.equal(oneShot.data.chatStep, 'done');
   assert.equal(oneShot.data.profile.skill, 'electrician');
@@ -137,8 +144,8 @@ test('OTP login, multilingual voice NLU, bookings, ratings, and worker directory
   assert.equal(fav.status, 204);
 
   // 10. Kannada language NLU + employerPhone on jobView
-  const knOtp = await call('POST', '/api/auth/request-otp', { role: 'worker', name: 'Raju', phone: '9988776655', lang: 'kn' });
-  const kw = await call('POST', '/api/auth/verify-otp', { role: 'worker', name: 'Raju', phone: '9988776655', otp: knOtp.data.demoOtp, lang: 'kn', method: 'voice' });
+  const kw = await call('POST', '/api/auth/register', { role: 'worker', name: 'Raju', phone: '9988776655', password: 'raju123', lang: 'kn', method: 'voice' });
+  assert.equal(kw.status, 201);
   assert.equal(kw.data.lang, 'kn');
   const kJob = await call('POST', '/api/jobs', { userId: e.data.id, title: 'Wiring fix', skill: 'electrician', area: 'Bengaluru', pay: 'Rs 750' });
   assert.equal(kJob.data.employerPhone, '9000000001');
@@ -219,13 +226,6 @@ test('OTP login, multilingual voice NLU, bookings, ratings, and worker directory
     body: JSON.stringify({ userId: kw.data.id, jobId: 'Bathroom pipe' }),
   });
   assert.equal(tBookRes.status, 200);
-
-  // Stateless otpToken check
-  assert.ok(otpReq.data.otpToken);
-  const sOtpReq = await call('POST', '/api/auth/request-otp', { role: 'worker', name: 'Stateless', phone: '9123456789', lang: 'en' });
-  const sOtpVer = await call('POST', '/api/auth/verify-otp', { role: 'worker', name: 'Stateless', phone: '9123456789', otp: sOtpReq.data.demoOtp, otpToken: sOtpReq.data.otpToken });
-  assert.equal(sOtpVer.status, 200);
-  assert.equal(sOtpVer.data.kycVerified, true);
 
   assert.equal(typeof require('../api/index.js'), 'function');
 
@@ -309,7 +309,7 @@ test('OTP login, multilingual voice NLU, bookings, ratings, and worker directory
   const tAcc = await tAccRes.json();
   assert.equal(tAcc.booking.status, 'accepted');
 
-  // 16. Guest single-LLM Voice Login (webhook + request_login_otp + verify_login_otp + no-store headers)
+  // 16. Guest single-LLM Voice Login with password (webhook + login-register + login-signin + no-store headers)
   const appJsRes = await fetch(BASE + '/app.js');
   assert.equal(appJsRes.status, 200);
   assert.match(appJsRes.headers.get('cache-control') || '', /no-store/);
@@ -319,35 +319,28 @@ test('OTP login, multilingual voice NLU, bookings, ratings, and worker directory
   const loginHook = await call('POST', '/api/heykoala/webhook', { metadata: { userId: guestId, mode: 'login', lang: 'en' } });
   assert.equal(loginHook.status, 200);
   assert.equal(loginHook.data.tools.length, 3);
-  assert.match(loginHook.data.first_message, /full name/i);
+  assert.match(loginHook.data.first_message, /password/i);
 
-  const lOtpRes = await fetch(`${BASE}/api/heykoala/tools/login-otp`, {
+  const lRegRes = await fetch(`${BASE}/api/heykoala/tools/login-register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-tool-secret': toolSecret },
-    body: JSON.stringify({ guestId, name: 'Meena', phone: '9888777666', lang: 'en' }),
+    body: JSON.stringify({ guestId, name: 'Meena', phone: '9888777666', password: 'meena123', lang: 'en' }),
   });
-  assert.equal(lOtpRes.status, 200);
-  const lOtp = await lOtpRes.json();
-  assert.match(lOtp.demoOtp, /^\d{4}$/);
+  assert.equal(lRegRes.status, 200);
+  const lReg = await lRegRes.json();
+  assert.equal(lReg.user.name, 'Meena');
+  assert.equal(lReg.user.kycMethod, 'voice');
 
-  const lVerRes = await fetch(`${BASE}/api/heykoala/tools/login-verify`, {
+  const lSignRes = await fetch(`${BASE}/api/heykoala/tools/login-signin`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-tool-secret': toolSecret },
-    body: JSON.stringify({ guestId, otp: lOtp.demoOtp }),
+    body: JSON.stringify({ guestId: 'guest-test456', phone: '9888777666', password: 'meena123' }),
   });
-  assert.equal(lVerRes.status, 200);
-  const lVer = await lVerRes.json();
-  assert.equal(lVer.user.name, 'Meena');
-  assert.equal(lVer.user.kycMethod, 'voice');
+  assert.equal(lSignRes.status, 200);
+  const lSign = await lSignRes.json();
+  assert.equal(lSign.user.id, lReg.user.id);
 
   const guestPoll = await call('GET', `/api/events/poll?userId=${guestId}`);
   assert.equal(guestPoll.status, 200);
-  assert.ok(guestPoll.data.events.some((ev) => ev.type === 'kyc_progress' && ev.demoOtp === lOtp.demoOtp));
   assert.ok(guestPoll.data.events.some((ev) => ev.type === 'voice_logged_in' && ev.user.name === 'Meena'));
-
-  // 17. Firebase auth endpoint rejects missing role/name/idToken cleanly
-  const fbBadRole = await call('POST', '/api/auth/firebase', { role: 'admin', name: 'Test', idToken: 'fake' });
-  assert.equal(fbBadRole.status, 400);
-  const fbNoToken = await call('POST', '/api/auth/firebase', { role: 'worker', name: 'Test', idToken: '' });
-  assert.equal(fbNoToken.status, 401);
 });

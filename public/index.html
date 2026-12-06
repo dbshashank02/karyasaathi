@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0f172a">
   <title>KaryaSaathi — Local Work by Voice</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/styles.css?v=6">
+  <link rel="stylesheet" href="/styles.css?v=7">
 </head>
 <body>
   <header class="nav">
@@ -32,30 +32,13 @@
     </div>
   </header>
   <main id="app"></main>
-  <div id="fb-recaptcha"></div>
   <div id="voiceBanner" class="voice-banner hidden" role="status" aria-live="polite"></div>
   <nav id="bottomNav" class="bottom-nav hidden" aria-label="Mobile navigation"></nav>
-  <script type="module">
-    import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js';
-    import { getAuth, RecaptchaVerifier, signInWithPhoneNumber } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js';
-    const firebaseConfig = {
-      apiKey: "AIzaSyCHHFN3VkMDFhc-Khnujwsw6VtG3CYL6BU",
-      authDomain: "forgex-d11e3.firebaseapp.com",
-      projectId: "forgex-d11e3",
-      storageBucket: "forgex-d11e3.firebasestorage.app",
-      messagingSenderId: "366033881937",
-      appId: "1:366033881937:web:f9470f6bb8028bfd01a170",
-      measurementId: "G-F1LM34CXHV"
-    };
-    const fbApp = initializeApp(firebaseConfig);
-    const fbAuth = getAuth(fbApp);
-    window.KS_FIREBASE = { auth: fbAuth, RecaptchaVerifier, signInWithPhoneNumber };
-  </script>
   <script type="module">
     import { HeyKoalaCall } from '/vendor/heykoala.js';
     window.HeyKoalaCall = HeyKoalaCall;
   </script>
-  <script src="/i18n.js?v=6"></script>
-  <script src="/app.js?v=6"></script>
+  <script src="/i18n.js?v=7"></script>
+  <script src="/app.js?v=7"></script>
 </body>
 </html>

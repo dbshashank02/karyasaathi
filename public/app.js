@@ -450,11 +450,6 @@ function home() {
         </div>
       </div>
       <button type="button" class="soft-btn" id="listenIntro">🔊 ${esc(L('listenIntro'))}</button>
-      <div class="demo-bar">
-        <span class="muted small">${esc(L('quickDemo'))}</span>
-        <button type="button" class="ghost small" id="demoW">👷 ${esc(L('demoWorker'))}</button>
-        <button type="button" class="ghost small" id="demoE">🏢 ${esc(L('demoEmployer'))}</button>
-      </div>
     </section>`;
 
   app.querySelectorAll('[data-pick-lang]').forEach((b) => {
@@ -463,8 +458,6 @@ function home() {
   app.querySelector('[data-role="worker"]').onclick = () => pushPreLogin('workerChoice');
   app.querySelector('[data-role="employer"]').onclick = () => pushPreLogin('manualEmployer');
   $('listenIntro').onclick = () => speakText(L('introSpeech'));
-  $('demoW').onclick = () => quickLogin('worker', 'Ravi', '9111000011');
-  $('demoE').onclick = () => quickLogin('employer', 'Asha Hotel', '9000000001');
 }
 
 function workerAuthChoiceView() {
@@ -529,9 +522,6 @@ function workerVoiceKycView() {
   let step = 'name';
   let kycName = '';
   let kycPhone = '';
-  let demoOtp = '';
-  let otpToken = '';
-  let fbConfirm = null;
   let promptMsg = L('kycAskName');
   let cancelled = false;
   let usingLlm = false;
@@ -554,8 +544,8 @@ function workerVoiceKycView() {
       screen: {
         tab: 'voiceKyc',
         pageTitle: L('kycTitle'),
-        formDraft: { step, name: kycName, phone: kycPhone, demoOtp: demoOtp ? 'shown' : '' },
-        summary: `Voice Login step=${step}, name=${kycName || 'empty'}, phone=${kycPhone || 'empty'}${demoOtp ? ', OTP shown: ' + demoOtp : ''}.`,
+        formDraft: { step, name: kycName, phone: kycPhone },
+        summary: `Voice Login step=${step}, name=${kycName || 'empty'}, phone=${kycPhone || 'empty'}.`,
       },
     }).catch(() => {});
   };
@@ -569,15 +559,11 @@ function workerVoiceKycView() {
       </div>
       <div class="kyc-steps">
         <div class="kyc-step ${step === 'name' ? 'active' : 'done'}">${esc(L('kycStepName'))}</div>
-        <div class="kyc-step ${step === 'phone' ? 'active' : (step === 'otp' ? 'done' : '')}">${esc(L('kycStepPhone'))}</div>
-        <div class="kyc-step ${step === 'otp' ? 'active' : ''}">${esc(L('kycStepOtp'))}</div>
+        <div class="kyc-step ${step === 'phone' ? 'active' : (step === 'password' ? 'done' : '')}">${esc(L('kycStepPhone'))}</div>
+        <div class="kyc-step ${step === 'password' ? 'active' : ''}">3. Password</div>
       </div>
       <div class="kyc-prompt-box">
         <p class="kyc-prompt-text" id="kycPrompt">${esc(promptMsg)}</p>
-        ${demoOtp ? `<div class="otp-banner" style="color:#0f172a;">
-          <span>${esc(L('demoOtpNotice'))} <b>${esc(demoOtp)}</b></span>
-          <button type="button" class="ghost small" id="fillVoiceOtp">${esc(L('tapFillOtp'))}</button>
-        </div>` : ''}
         <div class="kyc-controls">
           <button type="button" id="kycMic" class="mic-big" aria-label="Speak">🎤</button>
           <div style="flex:1; min-width:140px;">
@@ -587,14 +573,13 @@ function workerVoiceKycView() {
         </div>
       </div>
       <form id="kycFallback" class="chatbar" style="margin-top:14px;">
-        <input id="kycInput" placeholder="${esc(L('kycFallbackPlaceholder'))}" autocomplete="off">
+        <input id="kycInput" type="${step === 'password' ? 'password' : 'text'}" placeholder="${esc(step === 'password' ? 'Enter password (min 4 chars)' : L('kycFallbackPlaceholder'))}" autocomplete="off">
         <button class="volt-btn">${esc(L('send'))}</button>
       </form>
       <p class="err" id="kycErr"></p>
     </section>`;
 
     $('backBtn').onclick = popPreLogin;
-    if ($('fillVoiceOtp')) $('fillVoiceOtp').onclick = () => handleAnswer(demoOtp);
     $('kycFallback').onsubmit = (e) => {
       e.preventDefault();
       const val = $('kycInput').value.trim();
@@ -645,15 +630,7 @@ function workerVoiceKycView() {
 
   const onGuestEvent = (ev) => {
     if (!ev || cancelled) return;
-    if (ev.type === 'kyc_progress') {
-      kycName = ev.name || kycName;
-      kycPhone = ev.phone || kycPhone;
-      demoOtp = ev.demoOtp || demoOtp;
-      otpToken = ev.otpToken || otpToken;
-      step = ev.step || 'otp';
-      promptMsg = L('kycAskOtp', { otp: demoOtp.split('').join(' ') });
-      render();
-    } else if (ev.type === 'voice_logged_in' && ev.user) {
+    if (ev.type === 'voice_logged_in' && ev.user) {
       finishVoiceLogin(ev.user);
     }
   };
@@ -751,30 +728,32 @@ function workerVoiceKycView() {
       const digits = parseSpokenDigits(raw);
       if (digits.length < 7) return askAndListen(L('kycBadPhone'));
       kycPhone = digits;
-      try {
-        fbConfirm = await sendFirebaseOtp(kycPhone);
-        if (cancelled) return;
-        step = 'otp';
-        return askAndListen(`SMS OTP sent to ${formatE164(kycPhone)}. Please say or type the 6-digit code.`);
-      } catch (err) {
-        if ($('kycErr')) $('kycErr').textContent = friendlyFirebaseErr(err);
-      }
-      return;
+      step = 'password';
+      return askAndListen('Please say or enter your password (at least 4 characters).');
     }
 
-    if (step === 'otp') {
-      const otp = parseSpokenDigits(raw).slice(0, 6);
-      if (otp.length !== 6 || !fbConfirm) return askAndListen('Please say or enter the 6-digit SMS OTP.');
+    if (step === 'password') {
+      const pw = String(raw || '').trim();
+      if (pw.length < 4) return askAndListen('Password must be at least 4 characters. Please try again.');
       try {
-        const cred = await fbConfirm.confirm(otp);
-        const idToken = await cred.user.getIdToken();
-        const userObj = await api('/api/auth/firebase', 'POST', {
-          idToken, role: 'worker', name: kycName, phone: kycPhone, lang, method: 'voice',
-        });
+        let userObj;
+        try {
+          userObj = await api('/api/auth/register', 'POST', {
+            role: 'worker', name: kycName, phone: kycPhone, password: pw, lang, method: 'voice',
+          });
+        } catch (regErr) {
+          if (String(regErr.message || '').includes('already exists')) {
+            userObj = await api('/api/auth/login', 'POST', {
+              role: 'worker', phone: kycPhone, password: pw, lang,
+            });
+          } else {
+            throw regErr;
+          }
+        }
         await finishVoiceLogin(userObj);
       } catch (err) {
-        if ($('kycErr')) $('kycErr').textContent = friendlyFirebaseErr(err);
-        return askAndListen('Wrong or expired 6-digit OTP. Please try again.');
+        if ($('kycErr')) $('kycErr').textContent = err.message;
+        return askAndListen(err.message);
       }
     }
   }
@@ -786,60 +765,10 @@ function workerVoiceKycView() {
   });
 }
 
-async function quickLogin(role, name, phone) {
-  try {
-    session = await api('/api/login', 'POST', { role, name, phone, lang });
-    localStorage.setItem('kaam_session', JSON.stringify(session));
-    currentTab = 'home';
-    tabHistory = [];
-    show();
-  } catch (err) { alert(err.message); }
-}
-
-function formatE164(raw) {
-  const s = String(raw || '').trim();
-  const digits = s.replace(/\D/g, '');
-  if (s.startsWith('+') && digits.length >= 8) return `+${digits}`;
-  if (digits.length === 10) return `+91${digits}`;
-  return `+${digits}`;
-}
-
-function friendlyFirebaseErr(err) {
-  const code = (err && err.code) || '';
-  if (code === 'auth/invalid-phone-number') return 'Please enter a valid 10-digit mobile number.';
-  if (code === 'auth/operation-not-allowed') return 'Enable Phone Sign-in in Firebase Console -> Authentication -> Sign-in method.';
-  if (code === 'auth/unauthorized-domain') return `Add "${location.hostname}" to Firebase Console -> Authentication -> Settings -> Authorized domains.`;
-  if (code === 'auth/too-many-requests') return 'Too many OTP attempts. Please wait a minute and try again.';
-  if (code === 'auth/invalid-verification-code') return 'Wrong 6-digit OTP. Please check your SMS and try again.';
-  if (code === 'auth/code-expired') return 'OTP expired. Please request a new code.';
-  return (err && err.message) || 'Could not send or verify OTP.';
-}
-
-async function sendFirebaseOtp(rawPhone) {
-  const fb = window.KS_FIREBASE;
-  if (!fb || !fb.auth) throw new Error('Firebase Auth SDK is still loading. Please try again.');
-  const e164 = formatE164(rawPhone);
-  if (e164.replace(/\D/g, '').length < 10) throw new Error('Please enter a valid 10-digit mobile number.');
-  if (!window._fbRecaptcha) {
-    window._fbRecaptcha = new fb.RecaptchaVerifier(fb.auth, 'fb-recaptcha', { size: 'invisible' });
-  }
-  try {
-    return await fb.signInWithPhoneNumber(fb.auth, e164, window._fbRecaptcha);
-  } catch (err) {
-    if (window._fbRecaptcha) {
-      try { window._fbRecaptcha.clear(); } catch {}
-      window._fbRecaptcha = null;
-    }
-    throw err;
-  }
-}
-
 function manualLoginView(role) {
-  let step = 'phone';
+  let mode = 'login'; // 'login' | 'register'
   let formName = '';
   let formPhone = '';
-  let sentTo = '';
-  let localConfirm = null;
 
   const renderLogin = () => {
     app.innerHTML = `<section class="card narrow">
@@ -847,78 +776,50 @@ function manualLoginView(role) {
         <button type="button" class="back-btn" id="backHome">← ${esc(L('back'))}</button>
         <h2 style="margin:0; font-size:19px;">${role === 'worker' ? '👷 ' + esc(L('workerSignIn')) : '🏢 ' + esc(L('employerSignIn'))}</h2>
       </div>
-      ${step === 'phone' ? `
-        <form id="otpReqForm" class="stack">
-          <label>${esc(L('yourName'))}<input name="name" value="${esc(formName)}" required autocomplete="name"></label>
-          <label>${esc(L('mobileNum'))}<input name="phone" value="${esc(formPhone)}" inputmode="tel" required autocomplete="tel" placeholder="9876543210"></label>
-          <button class="volt-btn" id="sendOtpBtn">${esc(L('getOtp'))}</button>
-          <p class="err" id="err"></p>
-        </form>
-      ` : `
-        <form id="otpVerForm" class="stack">
-          <div class="otp-banner">
-            <span>📱 SMS OTP sent to <b>${esc(sentTo)}</b></span>
-          </div>
-          <label>Enter 6-digit SMS OTP<input name="otp" class="otp-input" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" required placeholder="••••••"></label>
-          <button class="volt-btn" id="verOtpBtn">${esc(L('verifyContinue'))}</button>
-          <button type="button" class="ghost small" id="chgPhone">${esc(L('changeNumber'))}</button>
-          <p class="err" id="err"></p>
-        </form>
-      `}
+      <div class="chips" style="margin-bottom:14px;">
+        <button type="button" class="chip ${mode === 'login' ? 'on' : ''}" id="modeLogin">Sign In</button>
+        <button type="button" class="chip ${mode === 'register' ? 'on' : ''}" id="modeReg">Create Account</button>
+      </div>
+      <form id="authForm" class="stack">
+        ${mode === 'register' ? `<label>${esc(L('yourName'))}<input name="name" value="${esc(formName)}" required autocomplete="name" placeholder="e.g. Ravi Kumar"></label>` : ''}
+        <label>${esc(L('mobileNum'))}<input name="phone" value="${esc(formPhone)}" inputmode="tel" required autocomplete="tel" placeholder="9876543210"></label>
+        <label>Password<input name="password" type="password" minlength="4" required autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" placeholder="••••"></label>
+        <button class="volt-btn" id="authSubmit">${mode === 'login' ? 'Sign In' : 'Create Account'}</button>
+        <p class="err" id="err"></p>
+      </form>
     </section>`;
 
-    $('backHome').onclick = () => {
-      if (step === 'otp') { step = 'phone'; renderLogin(); }
-      else popPreLogin();
+    $('backHome').onclick = popPreLogin;
+    $('modeLogin').onclick = () => { mode = 'login'; renderLogin(); };
+    $('modeReg').onclick = () => { mode = 'register'; renderLogin(); };
+    $('authForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      if (mode === 'register') formName = String(f.get('name') || '').trim();
+      formPhone = String(f.get('phone') || '').trim();
+      const password = String(f.get('password') || '');
+      $('err').textContent = '';
+      const btn = $('authSubmit');
+      btn.disabled = true;
+      btn.textContent = mode === 'login' ? 'Signing in...' : 'Creating account...';
+      try {
+        session = await api(mode === 'login' ? '/api/auth/login' : '/api/auth/register', 'POST', {
+          role,
+          name: formName,
+          phone: formPhone,
+          password,
+          lang,
+        });
+        localStorage.setItem('kaam_session', JSON.stringify(session));
+        currentTab = 'home';
+        tabHistory = [];
+        show();
+      } catch (err) {
+        $('err').textContent = err.message;
+        btn.disabled = false;
+        btn.textContent = mode === 'login' ? 'Sign In' : 'Create Account';
+      }
     };
-    if (step === 'phone') {
-      $('otpReqForm').onsubmit = async (e) => {
-        e.preventDefault();
-        const f = new FormData(e.target);
-        formName = String(f.get('name')).trim();
-        formPhone = String(f.get('phone')).trim();
-        $('err').textContent = '';
-        if (!formName) { $('err').textContent = 'Please enter your name.'; return; }
-        const btn = $('sendOtpBtn');
-        btn.disabled = true;
-        btn.textContent = 'Sending...';
-        try {
-          localConfirm = await sendFirebaseOtp(formPhone);
-          sentTo = formatE164(formPhone);
-          step = 'otp';
-          renderLogin();
-        } catch (err) {
-          $('err').textContent = friendlyFirebaseErr(err);
-          btn.disabled = false;
-          btn.textContent = L('getOtp');
-        }
-      };
-    } else {
-      $('chgPhone').onclick = () => { step = 'phone'; renderLogin(); };
-      $('otpVerForm').onsubmit = async (e) => {
-        e.preventDefault();
-        const otp = String(new FormData(e.target).get('otp') || '').trim();
-        $('err').textContent = '';
-        const btn = $('verOtpBtn');
-        btn.disabled = true;
-        btn.textContent = 'Verifying...';
-        try {
-          const cred = await localConfirm.confirm(otp);
-          const idToken = await cred.user.getIdToken();
-          session = await api('/api/auth/firebase', 'POST', {
-            idToken, role, name: formName, phone: formPhone, lang, method: 'manual',
-          });
-          localStorage.setItem('kaam_session', JSON.stringify(session));
-          currentTab = 'home';
-          tabHistory = [];
-          show();
-        } catch (err) {
-          $('err').textContent = friendlyFirebaseErr(err);
-          btn.disabled = false;
-          btn.textContent = L('verifyContinue');
-        }
-      };
-    }
   };
   renderLogin();
 }
