@@ -170,7 +170,7 @@ async function speakText(text) {
       return await new Promise((resolve) => {
         let settled = false;
         let fallbackStarted = false;
-        const cleanup = () => {
+        const finish = () => {
           if (settled) return;
           settled = true;
           audio.onended = null;
@@ -181,16 +181,20 @@ async function speakText(text) {
           resolve();
         };
         const runFallback = () => {
-          cleanup();
-          if (fallbackStarted) return;
+          if (settled || fallbackStarted) return;
           fallbackStarted = true;
+          audio.onended = null;
+          audio.onerror = null;
+          try { audio.pause(); audio.src = ''; } catch {}
+          if (activeAudio === audio) activeAudio = null;
+          if (activeObjectUrl === url) { URL.revokeObjectURL(url); activeObjectUrl = null; }
           if (myEpoch === speechEpoch && !koalaCall && !koalaConnecting) {
-            browserSpeak(cleanText, myEpoch).then(resolve);
+            browserSpeak(cleanText, myEpoch).then(finish);
           } else {
-            resolve();
+            finish();
           }
         };
-        audio.onended = cleanup;
+        audio.onended = finish;
         audio.onerror = runFallback;
         audio.play().catch(runFallback);
       });
@@ -241,10 +245,16 @@ function startMicCapture(onResult) {
     stopListening();
     if (transcript) onResult(transcript);
   };
-  rec.onerror = () => {
+  rec.onerror = (ev) => {
     if (myRecEpoch !== recEpoch) return;
     stopListening();
-    showVoiceBanner(`🎙️ ${esc(L('tapMic'))}`, 2500);
+    const errMsg = ev && ev.error === 'not-allowed'
+      ? '🎙️ Please allow microphone permission in Chrome.'
+      : `🎙️ ${esc(L('tapMic'))}`;
+    showVoiceBanner(errMsg, 3500);
+    if (ev && ev.error === 'not-allowed' && $('kycErr')) {
+      $('kycErr').textContent = 'Please allow microphone access in your browser.';
+    }
   };
   rec.onend = () => {
     if (myRecEpoch !== recEpoch) return;
@@ -602,16 +612,18 @@ function workerVoiceKycView() {
     syncGuestScreen();
   };
 
+  let askSeq = 0;
   const askAndListen = async (msg) => {
     if (cancelled || usingLlm || koalaCall || koalaConnecting) return;
+    const myAsk = ++askSeq;
     stopSpeech();
     stopListening();
     const myEpochBefore = speechEpoch + 1;
     promptMsg = msg;
     render();
     await speakText(msg);
-    await new Promise((r) => setTimeout(r, 250));
-    if (!cancelled && !usingLlm && !koalaCall && !koalaConnecting && speechEpoch === myEpochBefore && preLoginStack[preLoginStack.length - 1] === 'voiceKyc' && !session) {
+    await new Promise((r) => setTimeout(r, 300));
+    if (!cancelled && myAsk === askSeq && !usingLlm && !koalaCall && !koalaConnecting && speechEpoch === myEpochBefore && preLoginStack[preLoginStack.length - 1] === 'voiceKyc' && !session) {
       startMicCapture(handleAnswer);
     }
   };
