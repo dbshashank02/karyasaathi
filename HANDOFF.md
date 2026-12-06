@@ -83,6 +83,19 @@ To prevent two voices playing simultaneously:
   - **Workers**: Filter directory (`GET /api/workers`), invite worker directly to an open job (`POST /api/jobs/:id/invite` → `status: 'invited'`).
   - **Post Job**: Quick templates + form (`POST /api/jobs`).
 
+### Karya Score (Workers Only, Auto-Calculated & Saved in DB)
+- Every new worker starts at **Base `3.00`** (`karyaScore: 3.0`, `karyaStats` stored in `db.users`).
+- Automatically recalculated (`recalculateKaryaScore(worker)`, clamped to **`0.0` – `5.0`**) and persisted on:
+  - **Confirmed completed job**: `+0.20`
+  - **On-time completion**: `+0.10` (`onTime: true`)
+  - **Payment confirmation**: `+0.10` (`paymentConfirmed: true`)
+  - **Photo evidence accepted**: `+0.05` (`photoAccepted: true`)
+  - **Positive employer feedback**: `+0.05` (`rating >= 4`)
+  - **Rehire by same employer**: `+0.10` (per rehire booking accepted/completed after a prior completed job with the same employer)
+  - **Disputed work record**: `-0.30` (`disputed: true`)
+  - **No-show / repeated cancellation**: `-0.20` (employer marks `status: 'no_show'`, or worker cancels an `'accepted'` booking)
+  - **False or invalid evidence**: `-0.50` (`invalidEvidence: true`)
+
 ---
 
 ## 5. Data Persistence (JSON vs Upstash Redis)

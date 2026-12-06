@@ -343,4 +343,37 @@ test('Password auth, multilingual voice NLU, bookings, ratings, and worker direc
   const guestPoll = await call('GET', `/api/events/poll?userId=${guestId}`);
   assert.equal(guestPoll.status, 200);
   assert.ok(guestPoll.data.events.some((ev) => ev.type === 'voice_logged_in' && ev.user.name === 'Meena'));
+
+  // 17. Karya Score calculation, rehire bonus, penalties, and DB persistence
+  const ksW = await call('POST', '/api/auth/register', { role: 'worker', name: 'KaryaTester', phone: '9777666555', password: 'test123' });
+  assert.equal(ksW.status, 201);
+  assert.equal(ksW.data.karyaScore, 3);
+
+  const ksJob1 = await call('POST', '/api/jobs', { userId: e.data.id, title: 'Fan install', skill: 'electrician', area: 'Pune', pay: 'Rs 700', slots: 2 });
+  const ksBk1 = await call('POST', '/api/bookings', { userId: ksW.data.id, jobId: ksJob1.data.id });
+  const ksDone1 = await call('POST', `/api/bookings/${ksBk1.data.id}/status`, {
+    userId: e.data.id, status: 'completed', rating: 5, onTime: true, paymentConfirmed: true, photoAccepted: true,
+  });
+  assert.equal(ksDone1.status, 200);
+  assert.equal(ksDone1.data.worker.karyaScore, 3.5);
+
+  // Rehire (+0.10) then no_show (-0.20) -> 3.40
+  const ksJob2 = await call('POST', '/api/jobs', { userId: e.data.id, title: 'Switch fix', skill: 'electrician', area: 'Pune', pay: 'Rs 500' });
+  const ksBk2 = await call('POST', '/api/bookings', { userId: ksW.data.id, jobId: ksJob2.data.id });
+  const ksAcc2 = await call('POST', `/api/bookings/${ksBk2.data.id}/status`, { userId: e.data.id, status: 'accepted' });
+  assert.equal(ksAcc2.data.worker.karyaScore, 3.6);
+  const ksNoShow = await call('POST', `/api/bookings/${ksBk2.data.id}/status`, { userId: e.data.id, status: 'no_show' });
+  assert.equal(ksNoShow.data.worker.karyaScore, 3.4);
+
+  // Disputed (-0.30) + invalidEvidence (-0.50) + completed (+0.20) + rehire (+0.10) -> 2.90
+  const ksJob3 = await call('POST', '/api/jobs', { userId: e.data.id, title: 'Meter check', skill: 'electrician', area: 'Pune', pay: 'Rs 600' });
+  const ksBk3 = await call('POST', '/api/bookings', { userId: ksW.data.id, jobId: ksJob3.data.id });
+  const ksDone3 = await call('POST', `/api/bookings/${ksBk3.data.id}/status`, {
+    userId: e.data.id, status: 'completed', rating: 2, disputed: true, invalidEvidence: true,
+  });
+  assert.equal(ksDone3.data.worker.karyaScore, 2.9);
+
+  const ksDash = await call('GET', `/api/dashboard?userId=${ksW.data.id}`);
+  assert.equal(ksDash.data.user.karyaScore, 2.9);
+  assert.equal(ksDash.data.user.karyaStats.rehires, 2);
 });

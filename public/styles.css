@@ -436,6 +436,20 @@ body.dark .pill.star { color: var(--amber); }
 body.dark .star-btn.on { color: var(--amber); }
 .invite-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
 .invite-row select { flex: 1; min-width: 140px; min-height: 42px; padding: 8px 10px; font-size: 14px; }
+.pill.karya { background: color-mix(in srgb, var(--volt) 22%, transparent); color: #3f6212; font-weight: 800; }
+body.dark .pill.karya { color: var(--volt); }
+.pill.no_show { background: var(--red-soft); color: var(--red); }
+.karya-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 6px; margin: 4px 0; }
+.karya-check {
+  display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 13px; font-weight: 600;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; cursor: pointer;
+}
+.karya-check input { width: auto; min-height: 16px; margin: 0; }
+.karya-breakdown { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin-top: 8px; }
+.karya-item {
+  display: flex; justify-content: space-between; align-items: center; font-size: 13px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px;
+}
 
 .empty { color: var(--sub); text-align: center; padding: 26px; background: var(--surface); border: 1px dashed var(--line); border-radius: var(--r); }
 .search { margin-bottom: 12px; }

@@ -1494,12 +1494,33 @@ async function profilePane(pane) {
     const renderProfile = () => {
       if (mySeq !== navSeq) return;
       const pct = stats ? calcComplete() : 0;
+      const ks = user && typeof user.karyaScore === 'number' ? user.karyaScore : 3.0;
+      const st = (user && user.karyaStats) || {};
       const ratingStr = user && user.ratingCount > 0 ? `★ ${user.rating}` : '—';
       pane.innerHTML = `<div class="stats narrow-l" style="margin-bottom:14px;">
+          ${stat('Karya Score', `${ks.toFixed(2)} / 5`)}
           ${stat(L('ratingStat'), ratingStr)}
           ${stat(L('completedJobs'), user ? user.completedJobs : 0)}
           ${stat(L('profileStat'), pct + '%')}
         </div>
+        <section class="card narrow-l stack" style="margin-bottom:14px;">
+          <div class="row">
+            <h3 style="margin:0;">🏅 Karya Score: <b>${ks.toFixed(2)} / 5.0</b></h3>
+            <span class="pill karya">Base 3.00 · Max 5.00</span>
+          </div>
+          <div class="karya-breakdown">
+            <div class="karya-item"><span>Base score</span><b>+3.00</b></div>
+            <div class="karya-item"><span>Confirmed jobs (${st.confirmedCompleted || 0}×0.20)</span><b>+${((st.confirmedCompleted || 0) * 0.2).toFixed(2)}</b></div>
+            <div class="karya-item"><span>On-time (${st.onTime || 0}×0.10)</span><b>+${((st.onTime || 0) * 0.1).toFixed(2)}</b></div>
+            <div class="karya-item"><span>Payment confirmed (${st.paymentConfirmed || 0}×0.10)</span><b>+${((st.paymentConfirmed || 0) * 0.1).toFixed(2)}</b></div>
+            <div class="karya-item"><span>Photo evidence (${st.photoAccepted || 0}×0.05)</span><b>+${((st.photoAccepted || 0) * 0.05).toFixed(2)}</b></div>
+            <div class="karya-item"><span>Positive feedback (${st.positiveFeedback || 0}×0.05)</span><b>+${((st.positiveFeedback || 0) * 0.05).toFixed(2)}</b></div>
+            <div class="karya-item"><span>Rehires (${st.rehires || 0}×0.10)</span><b>+${((st.rehires || 0) * 0.1).toFixed(2)}</b></div>
+            <div class="karya-item"><span>Disputed (${st.disputed || 0}×-0.30)</span><b>-${((st.disputed || 0) * 0.3).toFixed(2)}</b></div>
+            <div class="karya-item"><span>No-show / cancel (${st.noShowOrCancel || 0}×-0.20)</span><b>-${((st.noShowOrCancel || 0) * 0.2).toFixed(2)}</b></div>
+            <div class="karya-item"><span>Invalid evidence (${st.invalidEvidence || 0}×-0.50)</span><b>-${((st.invalidEvidence || 0) * 0.5).toFixed(2)}</b></div>
+          </div>
+        </section>
         <section class="card narrow-l stack">
           <p class="muted" style="margin:0;">${esc(L('profileSub'))}</p>
           <div class="bar"><span style="width:${pct}%"></span></div>
@@ -1631,17 +1652,40 @@ async function employerHome(pane) {
   } catch (err) { if (mySeq === navSeq) showError(pane, err); }
 }
 
+function renderRateBoxHtml(bookingId) {
+  return `<div class="rate-box hidden" id="rate-${bookingId}">
+    <div class="star-picker" data-stars="${bookingId}" data-val="5">
+      <span class="small" style="font-weight:700;">${esc(L('ratePrompt'))}</span>
+      ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn ${n === 5 ? 'on' : ''}" data-star="${n}">★ ${n}</button>`).join('')}
+    </div>
+    <div class="karya-checks">
+      <label class="karya-check"><input type="checkbox" id="ks-ontime-${bookingId}" checked> On-time (+0.10)</label>
+      <label class="karya-check"><input type="checkbox" id="ks-pay-${bookingId}" checked> Payment confirmed (+0.10)</label>
+      <label class="karya-check"><input type="checkbox" id="ks-photo-${bookingId}"> Photo accepted (+0.05)</label>
+      <label class="karya-check"><input type="checkbox" id="ks-dispute-${bookingId}"> Disputed (-0.30)</label>
+      <label class="karya-check"><input type="checkbox" id="ks-invalid-${bookingId}"> Invalid evidence (-0.50)</label>
+    </div>
+    <input id="rev-${bookingId}" placeholder="${esc(L('reviewPlaceholder'))}">
+    <div class="actions-col">
+      <button type="button" class="green-btn small" data-submit-rate="${bookingId}">✅ ${esc(L('submitRating'))}</button>
+      <button type="button" class="ghost small" data-cancel-rate="${bookingId}">${esc(L('cancel'))}</button>
+    </div>
+  </div>`;
+}
+
 function employerBookingCard(b) {
   const st = b.status || 'booked';
   const starTxt = b.worker.ratingCount > 0 ? `★ ${b.worker.rating} (${b.worker.completedJobs})` : 'New';
+  const ksTxt = `Karya ${typeof b.worker.karyaScore === 'number' ? b.worker.karyaScore.toFixed(1) : '3.0'}/5`;
   return `<article class="card">
     <div class="row">
       <div>
         <div class="row" style="justify-content:flex-start; gap:8px;">
           <h3>${esc(b.worker.name)}</h3>
           <span class="pill">${skillInfo(b.worker.skill).icon} ${esc(skillLabel(b.worker.skill))}</span>
+          <span class="pill karya">${esc(ksTxt)}</span>
           <span class="pill star">${esc(starTxt)}</span>
-          <span class="pill ${esc(st)}">${esc(L('status_' + st))}</span>
+          <span class="pill ${esc(st)}">${esc(st === 'no_show' ? 'No-Show' : L('status_' + st))}</span>
         </div>
         <p class="muted" style="margin:4px 0 0;">${esc(b.job.title)} · ${esc(b.worker.area || b.job.area)}</p>
       </div>
@@ -1650,21 +1694,12 @@ function employerBookingCard(b) {
         <a class="wa-btn" href="${waUrl(b.worker.phone, `Namaste ${b.worker.name}, regarding "${b.job.title}" on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬 ${esc(L('whatsapp'))}</a>
         ${st === 'booked' ? `<button class="green-btn small" data-bstatus="${b.id}:accepted">${esc(L('accept'))}</button>
           <button class="danger-btn small" data-bstatus="${b.id}:rejected">${esc(L('reject'))}</button>` : ''}
+        ${st === 'accepted' ? `<button class="danger-btn small" data-bstatus="${b.id}:no_show">No-Show</button>` : ''}
         ${(st === 'accepted' || st === 'booked') ? `<button class="soft-btn small" data-open-rate="${b.id}">${esc(L('markDone'))}</button>` : ''}
         ${b.rating ? `<span class="pill star">Rated ★ ${b.rating}</span>` : ''}
       </div>
     </div>
-    <div class="rate-box hidden" id="rate-${b.id}">
-      <div class="star-picker" data-stars="${b.id}" data-val="5">
-        <span class="small" style="font-weight:700;">${esc(L('ratePrompt'))}</span>
-        ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn ${n === 5 ? 'on' : ''}" data-star="${n}">★ ${n}</button>`).join('')}
-      </div>
-      <input id="rev-${b.id}" placeholder="${esc(L('reviewPlaceholder'))}">
-      <div class="actions-col">
-        <button type="button" class="green-btn small" data-submit-rate="${b.id}">✅ ${esc(L('submitRating'))}</button>
-        <button type="button" class="ghost small" data-cancel-rate="${b.id}">${esc(L('cancel'))}</button>
-      </div>
-    </div>
+    ${renderRateBoxHtml(b.id)}
   </article>`;
 }
 
@@ -1705,8 +1740,16 @@ function bindEmployerBookingActions(container, reload) {
       const rating = Math.min(5, Math.max(1, Number(picker && picker.dataset.val) || 5));
       const revEl = document.getElementById(`rev-${id}`);
       const review = revEl ? revEl.value.trim() : '';
+      const onTime = Boolean(document.getElementById(`ks-ontime-${id}`)?.checked);
+      const paymentConfirmed = Boolean(document.getElementById(`ks-pay-${id}`)?.checked);
+      const photoAccepted = Boolean(document.getElementById(`ks-photo-${id}`)?.checked);
+      const disputed = Boolean(document.getElementById(`ks-dispute-${id}`)?.checked);
+      const invalidEvidence = Boolean(document.getElementById(`ks-invalid-${id}`)?.checked);
       try {
-        await api(`/api/bookings/${id}/status`, 'POST', { userId: session.id, status: 'completed', rating, review });
+        await api(`/api/bookings/${id}/status`, 'POST', {
+          userId: session.id, status: 'completed', rating, review,
+          onTime, paymentConfirmed, photoAccepted, disputed, invalidEvidence,
+        });
         reload();
       } catch (err) { alert(err.message); }
     };
@@ -1744,19 +1787,10 @@ async function myJobs(pane) {
           <a class="wa-btn" href="${waUrl(w.phone, `Namaste ${w.name}, regarding "${j.title}" on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬</a>
           ${w.status === 'booked' ? `<button class="green-btn small" data-bstatus="${w.bookingId}:accepted">${esc(L('accept'))}</button>
             <button class="danger-btn small" data-bstatus="${w.bookingId}:rejected">${esc(L('reject'))}</button>` : ''}
-          ${(w.status !== 'completed' && w.status !== 'rejected') ? `<button class="soft-btn small" data-open-rate="${w.bookingId}">${esc(L('markDone'))}</button>` : ''}
+          ${w.status === 'accepted' ? `<button class="danger-btn small" data-bstatus="${w.bookingId}:no_show">No-Show</button>` : ''}
+          ${(w.status !== 'completed' && w.status !== 'rejected' && w.status !== 'no_show') ? `<button class="soft-btn small" data-open-rate="${w.bookingId}">${esc(L('markDone'))}</button>` : ''}
         </div>
-        <div class="rate-box hidden" id="rate-${w.bookingId}">
-          <div class="star-picker" data-stars="${w.bookingId}" data-val="5">
-            <span class="small" style="font-weight:700;">${esc(L('ratePrompt'))}</span>
-            ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn ${n === 5 ? 'on' : ''}" data-star="${n}">★ ${n}</button>`).join('')}
-          </div>
-          <input id="rev-${w.bookingId}" placeholder="${esc(L('reviewPlaceholder'))}">
-          <div class="actions-col">
-            <button type="button" class="green-btn small" data-submit-rate="${w.bookingId}">✅ ${esc(L('submitRating'))}</button>
-            <button type="button" class="ghost small" data-cancel-rate="${w.bookingId}">${esc(L('cancel'))}</button>
-          </div>
-        </div>
+        ${renderRateBoxHtml(w.bookingId)}
       </div>`).join('')}
       <div class="actions-col" style="margin-top:10px;">
         ${j.status === 'open'
@@ -1835,7 +1869,10 @@ async function workersDirectory(pane) {
       $('wList').innerHTML = workers.length ? workers.map((w) => `<article class="card">
         <div class="row">
           <h3>${esc(w.name)}</h3>
-          <span class="pill star">${w.ratingCount ? '★ ' + w.rating : 'New'}</span>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <span class="pill karya">Karya ${typeof w.karyaScore === 'number' ? w.karyaScore.toFixed(1) : '3.0'}/5</span>
+            <span class="pill star">${w.ratingCount ? '★ ' + w.rating : 'New'}</span>
+          </div>
         </div>
         <p style="margin:4px 0;">${skillInfo(w.skill).icon} <b>${esc(skillLabel(w.skill))}</b></p>
         <p class="muted small" style="margin:2px 0;">📍 ${esc(w.area)} · ${esc(w.experience || 0)} yrs · ${w.completedJobs} ${esc(L('completedJobs'))}</p>
