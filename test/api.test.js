@@ -344,4 +344,10 @@ test('OTP login, multilingual voice NLU, bookings, ratings, and worker directory
   assert.equal(guestPoll.status, 200);
   assert.ok(guestPoll.data.events.some((ev) => ev.type === 'kyc_progress' && ev.demoOtp === lOtp.demoOtp));
   assert.ok(guestPoll.data.events.some((ev) => ev.type === 'voice_logged_in' && ev.user.name === 'Meena'));
+
+  // 17. Firebase auth endpoint rejects missing role/name/idToken cleanly
+  const fbBadRole = await call('POST', '/api/auth/firebase', { role: 'admin', name: 'Test', idToken: 'fake' });
+  assert.equal(fbBadRole.status, 400);
+  const fbNoToken = await call('POST', '/api/auth/firebase', { role: 'worker', name: 'Test', idToken: '' });
+  assert.equal(fbNoToken.status, 401);
 });

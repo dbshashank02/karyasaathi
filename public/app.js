@@ -531,6 +531,7 @@ function workerVoiceKycView() {
   let kycPhone = '';
   let demoOtp = '';
   let otpToken = '';
+  let fbConfirm = null;
   let promptMsg = L('kycAskName');
   let cancelled = false;
   let usingLlm = false;
@@ -751,28 +752,29 @@ function workerVoiceKycView() {
       if (digits.length < 7) return askAndListen(L('kycBadPhone'));
       kycPhone = digits;
       try {
-        const res = await api('/api/auth/request-otp', 'POST', { role: 'worker', name: kycName, phone: kycPhone, lang });
+        fbConfirm = await sendFirebaseOtp(kycPhone);
         if (cancelled) return;
-        demoOtp = res.demoOtp;
-        otpToken = res.otpToken || '';
         step = 'otp';
-        return askAndListen(L('kycAskOtp', { otp: demoOtp.split('').join(' ') }));
+        return askAndListen(`SMS OTP sent to ${formatE164(kycPhone)}. Please say or type the 6-digit code.`);
       } catch (err) {
-        if ($('kycErr')) $('kycErr').textContent = err.message;
+        if ($('kycErr')) $('kycErr').textContent = friendlyFirebaseErr(err);
       }
       return;
     }
 
     if (step === 'otp') {
-      const otp = parseSpokenDigits(raw).slice(0, 4);
-      if (otp.length !== 4) return askAndListen(L('kycBadOtp'));
+      const otp = parseSpokenDigits(raw).slice(0, 6);
+      if (otp.length !== 6 || !fbConfirm) return askAndListen('Please say or enter the 6-digit SMS OTP.');
       try {
-        const userObj = await api('/api/auth/verify-otp', 'POST', {
-          role: 'worker', name: kycName, phone: kycPhone, otp, otpToken, lang, method: 'voice',
+        const cred = await fbConfirm.confirm(otp);
+        const idToken = await cred.user.getIdToken();
+        const userObj = await api('/api/auth/firebase', 'POST', {
+          idToken, role: 'worker', name: kycName, phone: kycPhone, lang, method: 'voice',
         });
         await finishVoiceLogin(userObj);
-      } catch {
-        return askAndListen(L('kycBadOtp'));
+      } catch (err) {
+        if ($('kycErr')) $('kycErr').textContent = friendlyFirebaseErr(err);
+        return askAndListen('Wrong or expired 6-digit OTP. Please try again.');
       }
     }
   }
@@ -794,12 +796,50 @@ async function quickLogin(role, name, phone) {
   } catch (err) { alert(err.message); }
 }
 
+function formatE164(raw) {
+  const s = String(raw || '').trim();
+  const digits = s.replace(/\D/g, '');
+  if (s.startsWith('+') && digits.length >= 8) return `+${digits}`;
+  if (digits.length === 10) return `+91${digits}`;
+  return `+${digits}`;
+}
+
+function friendlyFirebaseErr(err) {
+  const code = (err && err.code) || '';
+  if (code === 'auth/invalid-phone-number') return 'Please enter a valid 10-digit mobile number.';
+  if (code === 'auth/operation-not-allowed') return 'Enable Phone Sign-in in Firebase Console -> Authentication -> Sign-in method.';
+  if (code === 'auth/unauthorized-domain') return `Add "${location.hostname}" to Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+  if (code === 'auth/too-many-requests') return 'Too many OTP attempts. Please wait a minute and try again.';
+  if (code === 'auth/invalid-verification-code') return 'Wrong 6-digit OTP. Please check your SMS and try again.';
+  if (code === 'auth/code-expired') return 'OTP expired. Please request a new code.';
+  return (err && err.message) || 'Could not send or verify OTP.';
+}
+
+async function sendFirebaseOtp(rawPhone) {
+  const fb = window.KS_FIREBASE;
+  if (!fb || !fb.auth) throw new Error('Firebase Auth SDK is still loading. Please try again.');
+  const e164 = formatE164(rawPhone);
+  if (e164.replace(/\D/g, '').length < 10) throw new Error('Please enter a valid 10-digit mobile number.');
+  if (!window._fbRecaptcha) {
+    window._fbRecaptcha = new fb.RecaptchaVerifier(fb.auth, 'fb-recaptcha', { size: 'invisible' });
+  }
+  try {
+    return await fb.signInWithPhoneNumber(fb.auth, e164, window._fbRecaptcha);
+  } catch (err) {
+    if (window._fbRecaptcha) {
+      try { window._fbRecaptcha.clear(); } catch {}
+      window._fbRecaptcha = null;
+    }
+    throw err;
+  }
+}
+
 function manualLoginView(role) {
   let step = 'phone';
   let formName = '';
   let formPhone = '';
-  let demoOtp = '';
-  let otpToken = '';
+  let sentTo = '';
+  let localConfirm = null;
 
   const renderLogin = () => {
     app.innerHTML = `<section class="card narrow">
@@ -811,17 +851,16 @@ function manualLoginView(role) {
         <form id="otpReqForm" class="stack">
           <label>${esc(L('yourName'))}<input name="name" value="${esc(formName)}" required autocomplete="name"></label>
           <label>${esc(L('mobileNum'))}<input name="phone" value="${esc(formPhone)}" inputmode="tel" required autocomplete="tel" placeholder="9876543210"></label>
-          <button class="volt-btn">${esc(L('getOtp'))}</button>
+          <button class="volt-btn" id="sendOtpBtn">${esc(L('getOtp'))}</button>
           <p class="err" id="err"></p>
         </form>
       ` : `
         <form id="otpVerForm" class="stack">
           <div class="otp-banner">
-            <span>${esc(L('demoOtpNotice'))} <b>${esc(demoOtp)}</b></span>
-            <button type="button" class="ghost small" id="fillOtp">${esc(L('tapFillOtp'))}</button>
+            <span>📱 SMS OTP sent to <b>${esc(sentTo)}</b></span>
           </div>
-          <label>${esc(L('otpPrompt'))}<input name="otp" class="otp-input" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required placeholder="••••"></label>
-          <button class="volt-btn">${esc(L('verifyContinue'))}</button>
+          <label>Enter 6-digit SMS OTP<input name="otp" class="otp-input" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" required placeholder="••••••"></label>
+          <button class="volt-btn" id="verOtpBtn">${esc(L('verifyContinue'))}</button>
           <button type="button" class="ghost small" id="chgPhone">${esc(L('changeNumber'))}</button>
           <p class="err" id="err"></p>
         </form>
@@ -838,27 +877,46 @@ function manualLoginView(role) {
         const f = new FormData(e.target);
         formName = String(f.get('name')).trim();
         formPhone = String(f.get('phone')).trim();
+        $('err').textContent = '';
+        if (!formName) { $('err').textContent = 'Please enter your name.'; return; }
+        const btn = $('sendOtpBtn');
+        btn.disabled = true;
+        btn.textContent = 'Sending...';
         try {
-          const r = await api('/api/auth/request-otp', 'POST', { role, name: formName, phone: formPhone, lang });
-          demoOtp = r.demoOtp;
-          otpToken = r.otpToken || '';
+          localConfirm = await sendFirebaseOtp(formPhone);
+          sentTo = formatE164(formPhone);
           step = 'otp';
           renderLogin();
-        } catch (err) { $('err').textContent = err.message; }
+        } catch (err) {
+          $('err').textContent = friendlyFirebaseErr(err);
+          btn.disabled = false;
+          btn.textContent = L('getOtp');
+        }
       };
     } else {
-      $('fillOtp').onclick = () => { $('otpVerForm').otp.value = demoOtp; };
       $('chgPhone').onclick = () => { step = 'phone'; renderLogin(); };
       $('otpVerForm').onsubmit = async (e) => {
         e.preventDefault();
-        const otp = new FormData(e.target).get('otp');
+        const otp = String(new FormData(e.target).get('otp') || '').trim();
+        $('err').textContent = '';
+        const btn = $('verOtpBtn');
+        btn.disabled = true;
+        btn.textContent = 'Verifying...';
         try {
-          session = await api('/api/auth/verify-otp', 'POST', { role, name: formName, phone: formPhone, otp, otpToken, lang, method: 'manual' });
+          const cred = await localConfirm.confirm(otp);
+          const idToken = await cred.user.getIdToken();
+          session = await api('/api/auth/firebase', 'POST', {
+            idToken, role, name: formName, phone: formPhone, lang, method: 'manual',
+          });
           localStorage.setItem('kaam_session', JSON.stringify(session));
           currentTab = 'home';
           tabHistory = [];
           show();
-        } catch (err) { $('err').textContent = err.message; }
+        } catch (err) {
+          $('err').textContent = friendlyFirebaseErr(err);
+          btn.disabled = false;
+          btn.textContent = L('verifyContinue');
+        }
       };
     }
   };
