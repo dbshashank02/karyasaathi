@@ -185,6 +185,9 @@ window.KS_I18N = {
       completedLesson: 'Completed (+0.05)',
       noLessons: 'No lessons found for this skill.',
       thinking: 'Thinking...',
+      workHistoryTitle: 'Completed Work History',
+      jobsDoneBadge: 'jobs done',
+      noHistoryYet: 'No confirmed completed jobs yet.',
     },
     hi: {
       pickLangTitle: 'अपनी भाषा चुनें',
@@ -348,6 +351,9 @@ window.KS_I18N = {
       completedLesson: 'पूरा हुआ (+0.05)',
       noLessons: 'इस काम के लिए कोई पाठ नहीं मिला।',
       thinking: 'सोच रहा है...',
+      workHistoryTitle: 'पूरा काम का इतिहास',
+      jobsDoneBadge: 'काम पूरे',
+      noHistoryYet: 'अभी कोई पक्का पूरा काम नहीं है।',
     },
     mr: {
       pickLangTitle: 'तुमची भाषा निवडा',
@@ -511,6 +517,9 @@ window.KS_I18N = {
       completedLesson: 'पूर्ण झाले (+0.05)',
       noLessons: 'या कौशल्यासाठी धडे सापडले नाहीत.',
       thinking: 'विचार करत आहे...',
+      workHistoryTitle: 'पूर्ण कामाचा इतिहास',
+      jobsDoneBadge: 'कामे पूर्ण',
+      noHistoryYet: 'अद्याप कोणतेही पूर्ण काम नाही.',
     },
     ta: {
       pickLangTitle: 'உங்கள் மொழியைத் தேர்ந்தெடுக்கவும்',
@@ -674,6 +683,9 @@ window.KS_I18N = {
       completedLesson: 'முடிந்தது (+0.05)',
       noLessons: 'இந்தத் திறனுக்குப் பாடங்கள் இல்லை.',
       thinking: 'சிந்திக்கிறது...',
+      workHistoryTitle: 'முடித்த வேலை வரலாறு',
+      jobsDoneBadge: 'வேலைகள் முடிந்தன',
+      noHistoryYet: 'இன்னும் உறுதிசெய்யப்பட்ட வேலைகள் இல்லை.',
     },
     kn: {
       pickLangTitle: 'ನಿಮ್ಮ ಭಾಷೆಯನ್ನು ಆರಿಸಿ',
@@ -837,6 +849,9 @@ window.KS_I18N = {
       completedLesson: 'ಮುಗಿದಿದೆ (+0.05)',
       noLessons: 'ಈ ಕೌಶಲ್ಯಕ್ಕೆ ಪಾಠಗಳು ಕಂಡುಬಂದಿಲ್ಲ.',
       thinking: 'ಯೋಚಿಸುತ್ತಿದೆ...',
+      workHistoryTitle: 'ಪೂರ್ಣಗೊಂಡ ಕೆಲಸದ ಇತಿಹಾಸ',
+      jobsDoneBadge: 'ಕೆಲಸ ಪೂರ್ಣ',
+      noHistoryYet: 'ಇನ್ನೂ ದೃಢಪಡಿಸಿದ ಪೂರ್ಣ ಕೆಲಸಗಳಿಲ್ಲ.',
     },
   },
 };

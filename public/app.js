@@ -1234,6 +1234,11 @@ async function refreshWorkerHome() {
     if (d.user) {
       session = { ...session, ...d.user };
       localStorage.setItem('kaam_session', JSON.stringify(session));
+      const hMeta = $('heroWorkMeta');
+      if (hMeta) {
+        const ks = typeof d.user.karyaScore === 'number' ? d.user.karyaScore.toFixed(2) : '3.00';
+        hMeta.textContent = `🏅 Karya ${ks}/5 · ✅ ${d.user.completedJobs || 0} ${L('jobsDoneBadge')}`;
+      }
     }
     if (tileJobs) tileJobs.textContent = d.stats.nearby;
     if (tileBook) tileBook.textContent = d.stats.bookings;
@@ -1257,6 +1262,7 @@ async function workerHome(pane) {
         <div>
           <h1 style="color:#fff; font-size:22px; margin:0 0 2px;">${esc(L('hiUser'))}, ${esc(session.name)} 👋</h1>
           <div class="small" style="color:#cbd5e1;">🎙️ ${esc(L('workerSub'))}</div>
+          <div class="small" id="heroWorkMeta" style="color:#d5e3e7; font-weight:700; margin-top:4px;">🏅 Karya ${(typeof session.karyaScore === 'number' ? session.karyaScore : 3).toFixed(2)}/5 · ✅ ${session.completedJobs || 0} ${esc(L('jobsDoneBadge'))}</div>
         </div>
         ${session.kycVerified ? `<span class="bio-pill">✓ ${esc(L('kycVerifiedBadge'))}</span>` : ''}
       </div>
@@ -1547,6 +1553,29 @@ async function profilePane(pane) {
             <div class="karya-item"><span>Invalid evidence (${st.invalidEvidence || 0}×-0.50)</span><b>-${((st.invalidEvidence || 0) * 0.5).toFixed(2)}</b></div>
           </div>
         </section>
+        <section class="card narrow-l stack" style="margin-bottom:14px;">
+          <div class="row">
+            <h3 style="margin:0;">📜 ${esc(L('workHistoryTitle'))} (${((user && user.completedHistory) || []).length})</h3>
+            <span class="pill completed">✅ ${user ? user.completedJobs : 0} ${esc(L('jobsDoneBadge'))}</span>
+          </div>
+          ${((user && user.completedHistory) || []).length
+            ? user.completedHistory.map((h) => `<div class="sub">
+                <div class="row">
+                  <b>${skillInfo(h.skill).icon} ${esc(h.title)}</b>
+                  <span class="pill completed">✓ Confirmed</span>
+                </div>
+                <p class="muted small" style="margin:4px 0;">🏢 ${esc(h.employerName)} · 📍 ${esc(h.area)} · <b>${esc(h.pay)}</b>/${esc(h.payType || 'day')}</p>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  ${h.rating ? `<span class="pill star">★ ${h.rating}/5</span>` : ''}
+                  ${h.onTime ? `<span class="pill karya">On-time</span>` : ''}
+                  ${h.paymentConfirmed ? `<span class="pill karya">Paid</span>` : ''}
+                  ${h.photoAccepted ? `<span class="pill karya">Photo OK</span>` : ''}
+                  ${h.disputed ? `<span class="pill no_show">Disputed</span>` : ''}
+                </div>
+                ${h.review ? `<p class="small" style="margin:4px 0 0;">“${esc(h.review)}”</p>` : ''}
+              </div>`).join('')
+            : `<p class="muted small" style="margin:0;">${esc(L('noHistoryYet'))}</p>`}
+        </section>
         <section class="card narrow-l stack">
           <p class="muted" style="margin:0;">${esc(L('profileSub'))}</p>
           <div class="bar"><span style="width:${pct}%"></span></div>
@@ -1577,26 +1606,6 @@ async function profilePane(pane) {
 
           <button type="button" class="green-btn" id="savePicProfile">✅ ${esc(L('saveProfile'))}</button>
           <p class="ok" id="ok">${esc(savedMsg)}</p><p class="err" id="err"></p>
-        </section>
-        <section class="card narrow-l stack" style="margin-top:14px;">
-          <h3 style="margin:0;">📜 Completed Work History (${((user && user.completedHistory) || []).length})</h3>
-          ${((user && user.completedHistory) || []).length
-            ? user.completedHistory.map((h) => `<div class="sub">
-                <div class="row">
-                  <b>${skillInfo(h.skill).icon} ${esc(h.title)}</b>
-                  <span class="pill completed">✓ Confirmed</span>
-                </div>
-                <p class="muted small" style="margin:4px 0;">🏢 ${esc(h.employerName)} · 📍 ${esc(h.area)} · <b>${esc(h.pay)}</b>/${esc(h.payType || 'day')}</p>
-                <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                  ${h.rating ? `<span class="pill star">★ ${h.rating}/5</span>` : ''}
-                  ${h.onTime ? `<span class="pill karya">On-time</span>` : ''}
-                  ${h.paymentConfirmed ? `<span class="pill karya">Paid</span>` : ''}
-                  ${h.photoAccepted ? `<span class="pill karya">Photo OK</span>` : ''}
-                  ${h.disputed ? `<span class="pill no_show">Disputed</span>` : ''}
-                </div>
-                ${h.review ? `<p class="small" style="margin:4px 0 0;">“${esc(h.review)}”</p>` : ''}
-              </div>`).join('')
-            : `<p class="muted small" style="margin:0;">No confirmed completed jobs yet.</p>`}
         </section>`;
 
       pane.querySelectorAll('[data-pskill]').forEach((b) => {
@@ -2054,8 +2063,12 @@ async function workersDirectory(pane) {
             <span class="pill star">${w.ratingCount ? '★ ' + w.rating : 'New'}</span>
           </div>
         </div>
-        <p style="margin:4px 0;">${skillInfo(w.skill).icon} <b>${esc(skillLabel(w.skill))}</b></p>
-        <p class="muted small" style="margin:2px 0;">📍 ${esc(w.area)} · ${esc(w.experience || 0)} yrs · ${w.completedJobs} ${esc(L('completedJobs'))}</p>
+        <p style="margin:4px 0;">${skillInfo(w.skill).icon} <b>${esc(skillLabel(w.skill))}</b> · <span class="pill completed">✅ ${w.completedJobs || 0} ${esc(L('jobsDoneBadge'))}</span></p>
+        <p class="muted small" style="margin:2px 0;">📍 ${esc(w.area)} · ${esc(w.experience || 0)} yrs</p>
+        ${(w.completedHistory && w.completedHistory.length) ? `<div class="sub" style="margin-top:6px;">
+          <b class="small">📜 ${esc(L('workHistoryTitle'))}:</b>
+          ${w.completedHistory.slice(0, 2).map((h) => `<div class="small muted">• ${esc(h.title)} (${esc(h.employerName)})${h.rating ? ` ★ ${h.rating}` : ''}</div>`).join('')}
+        </div>` : ''}
         <div class="contact-row" style="margin-top:10px;">
           <a class="call" href="tel:${esc(w.phone)}">📞 ${esc(L('call'))}</a>
           <a class="wa-btn" href="${waUrl(w.phone, `Namaste ${w.name}, I found your profile on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬 ${esc(L('whatsapp'))}</a>
