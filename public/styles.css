@@ -107,7 +107,7 @@ button:disabled { background: var(--line); color: var(--sub); cursor: default; f
 button.ghost { background: var(--surface); color: var(--ink); border: 1px solid var(--line); }
 button.volt-btn { background: var(--mist); color: var(--ink); font-weight: 800; border: 1px solid rgba(15, 27, 36, .12); }
 body.dark button.volt-btn { background: var(--volt); color: var(--volt-ink); border-color: transparent; }
-button.soft-btn { background: var(--blue-soft); color: var(--blue); }
+button.soft-btn, a.soft-btn { background: var(--blue-soft); color: var(--blue); border-radius: 999px; font-weight: 700; padding: 8px 15px; font-size: 13px; }
 button.green-btn { background: var(--green); color: #fff; }
 button.danger-btn { background: var(--red-soft); color: var(--red); }
 button.small { padding: 8px 15px; min-height: 38px; font-size: 13px; border-radius: 999px; }

@@ -57,7 +57,7 @@ To prevent two voices playing simultaneously:
 
 ### D. LLM Personas & Tools
 - **Guest Voice Login** (`mode: 'login'` / `guest-*`): `get_screen_state`, `register_worker` (`POST /api/heykoala/tools/login-register`), `login_worker` (`POST /api/heykoala/tools/login-signin`), pushing `voice_logged_in` event.
-- **Worker** (`role: 'worker'`): `get_screen_state`, `get_my_status`, `update_profile`, `search_jobs`, `book_job`, `accept_offer`, `mark_work_done`, `cancel_booking`, `ui_control`.
+- **Worker** (`role: 'worker'`): `get_screen_state`, `get_my_status`, `update_profile`, `search_jobs`, `book_job`, `accept_offer`, `mark_work_done`, `complete_skill_lesson`, `cancel_booking`, `ui_control`.
 - **Employer** (`role: 'employer'`): `get_screen_state`, `get_employer_status`, `post_job`, `search_workers`, `invite_worker`, `manage_job` (`close`/`reopen`), `ui_control`.
 
 ---
@@ -76,7 +76,8 @@ To prevent two voices playing simultaneously:
   - **Home**: AI chat/status, action tiles (`Find Work`, `Booked`, `My Card`), top 3 matching jobs.
   - **Find Work**: Filter by skill & area, book open jobs (`POST /api/bookings`), call/WhatsApp employer.
   - **Booked**: View status (`booked`, `invited`, `accepted`, `completed`), accept employer invites (`POST /api/bookings/:id/accept`), cancel non-completed bookings (`DELETE /api/bookings/:id`).
-  - **My Card**: Update skill, city/area, years of experience (`PUT /api/profile`).
+  - **My Card**: Update skill, city/area, years of experience (`PUT /api/profile`), view **Karya Score Breakdown** and **Completed Work History**.
+  - **Skills**: Watch curated YouTube training (`GET /api/skills/lessons`) or ask the **AI Skill Coach** (`POST /api/skills/ai-coach`), and mark lessons completed (`POST /api/skills/complete`) for `+0.05` Karya Score per module.
 - **Employer ("I want to hire")**:
   - **Dashboard**: Stats (`Open jobs`, `Total jobs`, `Workers booked`), filter bookings (`All`, `Pending`, `Accepted`, `Completed`), accept/reject applications, inline 1–5 star rating + review (`POST /api/bookings/:id/status`).
   - **My Jobs**: Filter (`All`, `Open`, `Closed`), close/reopen jobs (`POST /api/jobs/:id/close`, `POST /api/jobs/:id/reopen`), rate workers inline.

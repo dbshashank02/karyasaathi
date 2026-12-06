@@ -63,6 +63,7 @@ const ICONS = {
   profile: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>',
   workers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
   post: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>',
+  skills: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 10l-10-5L2 10l10 5 10-5z"/><path d="M6 12v5c0 1.7 2.7 3 6 3s6-1.3 6-3v-5"/></svg>',
 };
 
 const LOGO_SVG = `<svg class="brand-logo" viewBox="0 0 32 32" fill="none" aria-hidden="true">
@@ -828,6 +829,7 @@ function manualLoginView(role) {
 const workerTabs = () => [
   ['home', L('tabHome'), ICONS.home],
   ['jobs', L('tabJobs'), ICONS.jobs],
+  ['skills', 'Skills', ICONS.skills],
   ['bookings', L('tabBookings'), ICONS.bookings],
   ['profile', L('tabProfile'), ICONS.profile],
 ];
@@ -863,12 +865,13 @@ function workerShell() {
   bottomNav.innerHTML = `
     <button type="button" class="bnav-btn" data-tab="home">${tabs[0][2]}<span>${esc(tabs[0][1])}</span></button>
     <button type="button" class="bnav-btn" data-tab="jobs">${tabs[1][2]}<span>${esc(tabs[1][1])}</span></button>
+    <button type="button" class="bnav-btn" data-tab="skills">${tabs[2][2]}<span>${esc(tabs[2][1])}</span></button>
     <div class="bnav-mic-wrap">
       <button type="button" class="bnav-mic" id="globalMicBtn" aria-label="${esc(L('tapMic'))}">🎤</button>
       <span class="bnav-mic-lbl">${esc(L('tapMic'))}</span>
     </div>
-    <button type="button" class="bnav-btn" data-tab="bookings">${tabs[2][2]}<span>${esc(tabs[2][1])}</span></button>
-    <button type="button" class="bnav-btn" data-tab="profile">${tabs[3][2]}<span>${esc(tabs[3][1])}</span></button>`;
+    <button type="button" class="bnav-btn" data-tab="bookings">${tabs[3][2]}<span>${esc(tabs[3][1])}</span></button>
+    <button type="button" class="bnav-btn" data-tab="profile">${tabs[4][2]}<span>${esc(tabs[4][1])}</span></button>`;
 
   wireLangAndTheme(app);
   $('topOut').onclick = logout;
@@ -1185,7 +1188,7 @@ const stat = (label, value) => `<div class="stat"><span>${esc(label)}</span><b>$
 
 // ---- Simple Picture-First Worker Views ----
 function workerTab(key, pane) {
-  ({ home: workerHome, jobs: jobsPane, bookings: workerBookings, profile: profilePane })[key](pane);
+  ({ home: workerHome, jobs: jobsPane, skills: skillsPane, bookings: workerBookings, profile: profilePane })[key](pane);
 }
 
 function appendBubble(log, from, text) {
@@ -1537,6 +1540,7 @@ async function profilePane(pane) {
             <div class="karya-item"><span>Photo evidence (${st.photoAccepted || 0}×0.05)</span><b>+${((st.photoAccepted || 0) * 0.05).toFixed(2)}</b></div>
             <div class="karya-item"><span>Positive feedback (${st.positiveFeedback || 0}×0.05)</span><b>+${((st.positiveFeedback || 0) * 0.05).toFixed(2)}</b></div>
             <div class="karya-item"><span>Rehires (${st.rehires || 0}×0.10)</span><b>+${((st.rehires || 0) * 0.1).toFixed(2)}</b></div>
+            <div class="karya-item"><span>Skills training (${st.skillModules || 0}×0.05)</span><b>+${((st.skillModules || 0) * 0.05).toFixed(2)}</b></div>
             <div class="karya-item"><span>Disputed (${st.disputed || 0}×-0.30)</span><b>-${((st.disputed || 0) * 0.3).toFixed(2)}</b></div>
             <div class="karya-item"><span>No-show / cancel (${st.noShowOrCancel || 0}×-0.20)</span><b>-${((st.noShowOrCancel || 0) * 0.2).toFixed(2)}</b></div>
             <div class="karya-item"><span>Invalid evidence (${st.invalidEvidence || 0}×-0.50)</span><b>-${((st.invalidEvidence || 0) * 0.5).toFixed(2)}</b></div>
@@ -1618,6 +1622,139 @@ async function profilePane(pane) {
     };
     renderProfile();
   } catch (err) { if (mySeq === navSeq) showError(pane, err); }
+}
+
+async function skillsPane(pane) {
+  const mySeq = navSeq;
+  let selSkill = (session.profile && session.profile.skill) || 'all';
+  pane.innerHTML = `<div class="bento-banner" style="margin-bottom:14px;">
+      <div>
+        <h1>🎓 Improve Your Skills</h1>
+        <p>Watch YouTube training or practice with AI Coach to boost your Karya Score (+0.05 per lesson).</p>
+      </div>
+      <div class="pill karya" id="skillsKsBadge" style="font-size:14px; padding:8px 14px;">Karya 3.00 / 5.0</div>
+    </div>
+    <div class="chips" id="skFilter">
+      <button type="button" class="chip ${selSkill === 'all' ? 'on' : ''}" data-sk="all">All Skills</button>
+      ${['electrician', 'plumber', 'painter', 'carpenter', 'driver', 'cook', 'other'].map((s) =>
+        `<button type="button" class="chip ${selSkill === s ? 'on' : ''}" data-sk="${s}">${skillInfo(s).icon} ${esc(skillLabel(s))}</button>`
+      ).join('')}
+    </div>
+    <section class="card stack" style="margin-bottom:14px;">
+      <div class="row">
+        <h3 style="margin:0;">🤖 AI Skill Coach</h3>
+        <span class="pill">+0.05 Karya Score</span>
+      </div>
+      <div class="chips" style="margin-bottom:0;" id="coachPrompts">
+        <button type="button" class="chip" data-cp="Safety checks before starting work">🛡️ Safety Tips</button>
+        <button type="button" class="chip" data-cp="Quality finish checklist to get 5 stars">⭐ Quality Checklist</button>
+        <button type="button" class="chip" data-cp="How to talk politely with customers">🤝 Client Etiquette</button>
+      </div>
+      <form id="coachForm" class="chatbar">
+        <input id="coachInput" placeholder="Ask AI Coach how to improve your skill..." autocomplete="off">
+        <button class="volt-btn">Ask AI</button>
+      </form>
+      <div id="coachAnswer" class="hidden" style="background:var(--bg); border:1px solid var(--line); border-radius:14px; padding:12px;">
+        <p id="coachReply" style="margin:0 0 8px;"></p>
+        <button type="button" class="green-btn small" id="coachCompleteBtn">✅ Mark AI Coaching Done (+0.05)</button>
+      </div>
+    </section>
+    <h3 style="margin:4px 0 10px;">📺 YouTube Video Lessons</h3>
+    <div id="lessonList" class="grid"></div>`;
+
+  const loadLessons = async () => {
+    try {
+      const d = await api(`/api/skills/lessons?userId=${session.id}&skill=${encodeURIComponent(selSkill)}`);
+      if (mySeq !== navSeq || !$('lessonList')) return;
+      if ($('skillsKsBadge')) $('skillsKsBadge').textContent = `Karya ${(d.karyaScore ?? 3.0).toFixed(2)} / 5.0`;
+      const lessons = d.lessons || [];
+      $('lessonList').innerHTML = lessons.length ? lessons.map((l) => `<article class="card stack">
+        <div class="row">
+          <span class="pill">${skillInfo(l.skill).icon} ${esc(skillLabel(l.skill))}</span>
+          <span class="pill">${esc(l.duration)}</span>
+        </div>
+        <h3 style="margin:0;">${esc(l.title)}</h3>
+        <p class="muted small" style="margin:0;">💡 ${esc(l.tips)}</p>
+        <div class="actions-col">
+          <a class="soft-btn small" style="text-decoration:none; display:inline-flex; align-items:center;" href="${esc(l.youtubeUrl)}" target="_blank" rel="noopener noreferrer">▶️ Watch on YouTube</a>
+          ${l.completed
+            ? `<button type="button" class="green-btn small" disabled>✓ Completed (+0.05)</button>`
+            : `<button type="button" class="volt-btn small" data-done-lesson="${l.id}">✅ Complete (+0.05)</button>`}
+        </div>
+      </article>`).join('') : empty('No lessons found for this skill.');
+
+      $('lessonList').querySelectorAll('[data-done-lesson]').forEach((btn) => {
+        btn.onclick = async () => {
+          btn.disabled = true;
+          try {
+            const res = await api('/api/skills/complete', 'POST', { userId: session.id, lessonId: btn.dataset.doneLesson, method: 'youtube' });
+            showVoiceBanner(`🎓 <strong>Lesson completed! Karya Score: ${res.karyaScore.toFixed(2)} / 5.0</strong>`, 5000);
+            loadLessons();
+          } catch (err) {
+            btn.disabled = false;
+            alert(err.message);
+          }
+        };
+      });
+
+      syncScreenState({
+        tab: 'skills',
+        pageTitle: 'Skills',
+        filters: { skill: selSkill },
+        visibleItems: lessons.slice(0, 12).map((l, i) => ({ index: i + 1, type: 'lesson', id: l.id, title: l.title, completed: l.completed })),
+        summary: `Skills tab (skill=${selSkill}): Karya Score ${(d.karyaScore ?? 3.0).toFixed(2)}/5, showing ${lessons.length} YouTube lessons + AI Coach.`,
+      });
+    } catch (err) { if (mySeq === navSeq) showError(pane, err); }
+  };
+
+  $('skFilter').querySelectorAll('[data-sk]').forEach((c) => {
+    c.onclick = () => {
+      selSkill = c.dataset.sk;
+      $('skFilter').querySelectorAll('[data-sk]').forEach((x) => x.classList.toggle('on', x === c));
+      loadLessons();
+    };
+  });
+
+  const askCoach = async (question) => {
+    $('coachAnswer').classList.remove('hidden');
+    $('coachReply').textContent = 'Thinking...';
+    try {
+      const res = await api('/api/skills/ai-coach', 'POST', {
+        userId: session.id,
+        skill: selSkill === 'all' ? ((session.profile && session.profile.skill) || 'other') : selSkill,
+        question,
+      });
+      $('coachReply').textContent = res.reply;
+    } catch (err) {
+      $('coachReply').textContent = err.message;
+    }
+  };
+
+  $('coachPrompts').querySelectorAll('[data-cp]').forEach((b) => {
+    b.onclick = () => askCoach(b.dataset.cp);
+  });
+  $('coachForm').onsubmit = (e) => {
+    e.preventDefault();
+    const q = $('coachInput').value.trim();
+    if (!q) return;
+    $('coachInput').value = '';
+    askCoach(q);
+  };
+  $('coachCompleteBtn').onclick = async () => {
+    const sk = selSkill === 'all' ? ((session.profile && session.profile.skill) || 'other') : selSkill;
+    try {
+      const res = await api('/api/skills/complete', 'POST', {
+        userId: session.id,
+        lessonId: `ai-${sk}-${Date.now()}`,
+        title: `AI Coach (${sk})`,
+        method: 'ai_coach',
+      });
+      showVoiceBanner(`🤖 <strong>AI Coaching completed! Karya Score: ${res.karyaScore.toFixed(2)} / 5.0</strong>`, 5000);
+      loadLessons();
+    } catch (err) { alert(err.message); }
+  };
+
+  loadLessons();
 }
 
 // ---- Employer Views ----

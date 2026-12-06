@@ -188,7 +188,7 @@ test('Password auth, multilingual voice NLU, bookings, ratings, and worker direc
   assert.equal(hook.data.llm_config.config.model, 'gemini-3.1-flash-lite');
   assert.equal(hook.data.tts_config.config.model, 'bulbul:v3');
   assert.equal(hook.data.vad_config.activation_threshold, 0.65);
-  assert.equal(hook.data.tools.length, 9);
+  assert.equal(hook.data.tools.length, 10);
 
   const toolSecret = hook.data.tools[0].headers['x-tool-secret'];
   const unauthTool = await call('GET', `/api/heykoala/tools/status?userId=${kw.data.id}`);
@@ -397,4 +397,18 @@ test('Password auth, multilingual voice NLU, bookings, ratings, and worker direc
 
   const ksDashAfter = await call('GET', `/api/dashboard?userId=${ksW.data.id}`);
   assert.ok(ksDashAfter.data.user.completedHistory.some((h) => h.bookingId === ksBk4.data.id && h.title === 'AC wiring check' && h.rating === 5));
+
+  // 19. Skills section (YouTube lessons + AI Coach + Karya Score boost)
+  const skLessons = await call('GET', `/api/skills/lessons?userId=${ksW.data.id}&skill=electrician`);
+  assert.equal(skLessons.status, 200);
+  assert.ok(skLessons.data.lessons.length >= 2);
+
+  const skDone = await call('POST', '/api/skills/complete', { userId: ksW.data.id, lessonId: 'elec-safety', method: 'youtube' });
+  assert.equal(skDone.status, 200);
+  assert.equal(skDone.data.addedPoints, 0.05);
+  assert.equal(skDone.data.karyaScore, 3.5);
+
+  const skCoach = await call('POST', '/api/skills/ai-coach', { userId: ksW.data.id, skill: 'electrician', question: 'How to test MCB safely?' });
+  assert.equal(skCoach.status, 200);
+  assert.ok(skCoach.data.reply.length > 10);
 });
