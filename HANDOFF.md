@@ -57,7 +57,7 @@ To prevent two voices playing simultaneously:
 
 ### D. LLM Personas & Tools
 - **Guest Voice Login** (`mode: 'login'` / `guest-*`): `get_screen_state`, `register_worker` (`POST /api/heykoala/tools/login-register`), `login_worker` (`POST /api/heykoala/tools/login-signin`), pushing `voice_logged_in` event.
-- **Worker** (`role: 'worker'`): `get_screen_state`, `get_my_status`, `update_profile`, `search_jobs`, `book_job`, `accept_offer`, `cancel_booking`, `ui_control`.
+- **Worker** (`role: 'worker'`): `get_screen_state`, `get_my_status`, `update_profile`, `search_jobs`, `book_job`, `accept_offer`, `mark_work_done`, `cancel_booking`, `ui_control`.
 - **Employer** (`role: 'employer'`): `get_screen_state`, `get_employer_status`, `post_job`, `search_workers`, `invite_worker`, `manage_job` (`close`/`reopen`), `ui_control`.
 
 ---

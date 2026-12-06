@@ -1062,6 +1062,9 @@ function applyUiAction(a) {
     window.location.href = `tel:${a.phone}`;
   } else if (a.type === 'whatsapp' && a.phone) {
     window.open(waUrl(a.phone, `Namaste ${a.name}, regarding "${a.jobTitle || ''}" on KaryaSaathi`), '_blank', 'noopener,noreferrer');
+  } else if (a.type === 'worker_done') {
+    if (a.message) showVoiceBanner(`🔔 <strong>${esc(a.message)}</strong>`, 8000);
+    if (session.role === 'employer') employerTab(currentTab, $('pane'));
   } else if (a.type === 'booked' || a.type === 'cancelled' || a.type === 'refresh') {
     if (session.role === 'employer') {
       employerTab(currentTab, $('pane'));
@@ -1412,7 +1415,9 @@ async function workerBookings(pane) {
     const { bookings } = await api(`/api/bookings?userId=${session.id}`);
     if (mySeq !== navSeq) return;
     $('list').innerHTML = bookings.length ? bookings.map((b) => {
-      const statusText = L('status_' + (b.status || 'booked'));
+      const statusText = b.status === 'completion_requested'
+        ? '⏳ Waiting Employer Confirm'
+        : (b.status === 'no_show' ? 'No-Show' : L('status_' + (b.status || 'booked')));
       return `<article class="card stack">
         <div class="row">
           <div class="job-head-pic">
@@ -1433,7 +1438,8 @@ async function workerBookings(pane) {
           <a class="wa-btn" href="${waUrl(b.employer.phone, `Namaste ${b.employer.name}, I booked "${b.job.title}" on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬 ${esc(L('whatsapp'))}</a>
         </div>
         ${b.status === 'invited' ? `<button class="green-btn small" data-accept-offer="${b.id}">✅ ${esc(L('acceptOffer'))}</button>` : ''}
-        ${b.status !== 'completed' ? `<button class="danger-btn small" data-cancel="${b.id}">${esc(L('cancel'))}</button>` : ''}
+        ${(b.status === 'accepted' || b.status === 'booked') ? `<button class="volt-btn small" data-worker-done="${b.id}">✅ Work is Done</button>` : ''}
+        ${(b.status !== 'completed' && b.status !== 'no_show') ? `<button class="danger-btn small" data-cancel="${b.id}">${esc(L('cancel'))}</button>` : ''}
       </article>`;
     }).join('') : empty(L('noBookings'));
 
@@ -1450,6 +1456,21 @@ async function workerBookings(pane) {
           await api(`/api/bookings/${b.dataset.acceptOffer}/accept`, 'POST', { userId: session.id });
           workerBookings(pane);
         } catch (err) { alert(err.message); }
+      };
+    });
+    pane.querySelectorAll('[data-worker-done]').forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        b.textContent = 'Sending...';
+        try {
+          await api(`/api/bookings/${b.dataset.workerDone}/worker-done`, 'POST', { userId: session.id });
+          showVoiceBanner('✅ <strong>Confirmation sent to employer!</strong>', 5000);
+          workerBookings(pane);
+        } catch (err) {
+          b.disabled = false;
+          b.textContent = '✅ Work is Done';
+          alert(err.message);
+        }
       };
     });
     pane.querySelectorAll('[data-cancel]').forEach((b) => {
@@ -1551,6 +1572,26 @@ async function profilePane(pane) {
 
           <button type="button" class="green-btn" id="savePicProfile">✅ ${esc(L('saveProfile'))}</button>
           <p class="ok" id="ok">${esc(savedMsg)}</p><p class="err" id="err"></p>
+        </section>
+        <section class="card narrow-l stack" style="margin-top:14px;">
+          <h3 style="margin:0;">📜 Completed Work History (${((user && user.completedHistory) || []).length})</h3>
+          ${((user && user.completedHistory) || []).length
+            ? user.completedHistory.map((h) => `<div class="sub">
+                <div class="row">
+                  <b>${skillInfo(h.skill).icon} ${esc(h.title)}</b>
+                  <span class="pill completed">✓ Confirmed</span>
+                </div>
+                <p class="muted small" style="margin:4px 0;">🏢 ${esc(h.employerName)} · 📍 ${esc(h.area)} · <b>${esc(h.pay)}</b>/${esc(h.payType || 'day')}</p>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  ${h.rating ? `<span class="pill star">★ ${h.rating}/5</span>` : ''}
+                  ${h.onTime ? `<span class="pill karya">On-time</span>` : ''}
+                  ${h.paymentConfirmed ? `<span class="pill karya">Paid</span>` : ''}
+                  ${h.photoAccepted ? `<span class="pill karya">Photo OK</span>` : ''}
+                  ${h.disputed ? `<span class="pill no_show">Disputed</span>` : ''}
+                </div>
+                ${h.review ? `<p class="small" style="margin:4px 0 0;">“${esc(h.review)}”</p>` : ''}
+              </div>`).join('')
+            : `<p class="muted small" style="margin:0;">No confirmed completed jobs yet.</p>`}
         </section>`;
 
       pane.querySelectorAll('[data-pskill]').forEach((b) => {
@@ -1612,7 +1653,7 @@ async function employerHome(pane) {
     if (mySeq !== navSeq) return;
     const filtered = allBookings.filter((b) => {
       const st = b.status || 'booked';
-      if (filter === 'pending') return st === 'booked' || st === 'invited';
+      if (filter === 'pending') return st === 'booked' || st === 'invited' || st === 'completion_requested';
       if (filter === 'accepted') return st === 'accepted';
       if (filter === 'completed') return st === 'completed';
       return true;
@@ -1685,7 +1726,7 @@ function employerBookingCard(b) {
           <span class="pill">${skillInfo(b.worker.skill).icon} ${esc(skillLabel(b.worker.skill))}</span>
           <span class="pill karya">${esc(ksTxt)}</span>
           <span class="pill star">${esc(starTxt)}</span>
-          <span class="pill ${esc(st)}">${esc(st === 'no_show' ? 'No-Show' : L('status_' + st))}</span>
+          <span class="pill ${esc(st)}">${esc(st === 'completion_requested' ? '🔔 Work Done — Confirm' : (st === 'no_show' ? 'No-Show' : L('status_' + st)))}</span>
         </div>
         <p class="muted" style="margin:4px 0 0;">${esc(b.job.title)} · ${esc(b.worker.area || b.job.area)}</p>
       </div>
@@ -1695,7 +1736,7 @@ function employerBookingCard(b) {
         ${st === 'booked' ? `<button class="green-btn small" data-bstatus="${b.id}:accepted">${esc(L('accept'))}</button>
           <button class="danger-btn small" data-bstatus="${b.id}:rejected">${esc(L('reject'))}</button>` : ''}
         ${st === 'accepted' ? `<button class="danger-btn small" data-bstatus="${b.id}:no_show">No-Show</button>` : ''}
-        ${(st === 'accepted' || st === 'booked') ? `<button class="soft-btn small" data-open-rate="${b.id}">${esc(L('markDone'))}</button>` : ''}
+        ${(st === 'accepted' || st === 'booked' || st === 'completion_requested') ? `<button class="soft-btn small" data-open-rate="${b.id}">${st === 'completion_requested' ? '✅ Confirm & Rate' : esc(L('markDone'))}</button>` : ''}
         ${b.rating ? `<span class="pill star">Rated ★ ${b.rating}</span>` : ''}
       </div>
     </div>
@@ -1781,7 +1822,7 @@ async function myJobs(pane) {
       </div>
       <p class="muted" style="margin:4px 0;">${esc(skillLabel(j.skill))} · 📍 ${esc(j.area)} · <b>${esc(j.pay)}</b>/${esc(j.payType || 'day')}${j.shift ? ' · 🕒 ' + esc(j.shift) : ''}${j.date ? ' · 📅 ' + esc(j.date) : ''} · 👥 ${j.bookedCount}/${j.slots}</p>
       ${j.workers.map((w) => `<div class="row sub">
-        <span><b>${esc(w.name)}</b> · ${esc(skillLabel(w.skill))} · <span class="pill star">${w.ratingCount ? '★ ' + w.rating : 'New'}</span> <span class="pill ${esc(w.status)}">${esc(L('status_' + w.status))}</span></span>
+        <span><b>${esc(w.name)}</b> · ${esc(skillLabel(w.skill))} · <span class="pill star">${w.ratingCount ? '★ ' + w.rating : 'New'}</span> <span class="pill ${esc(w.status)}">${esc(w.status === 'completion_requested' ? '🔔 Work Done — Confirm' : L('status_' + w.status))}</span></span>
         <div class="actions-col">
           <a class="call" href="tel:${esc(w.phone)}">📞 ${esc(L('call'))}</a>
           <a class="wa-btn" href="${waUrl(w.phone, `Namaste ${w.name}, regarding "${j.title}" on KaryaSaathi`)}" target="_blank" rel="noopener noreferrer">💬</a>

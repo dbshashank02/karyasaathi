@@ -188,7 +188,7 @@ test('Password auth, multilingual voice NLU, bookings, ratings, and worker direc
   assert.equal(hook.data.llm_config.config.model, 'gemini-3.1-flash-lite');
   assert.equal(hook.data.tts_config.config.model, 'bulbul:v3');
   assert.equal(hook.data.vad_config.activation_threshold, 0.65);
-  assert.equal(hook.data.tools.length, 8);
+  assert.equal(hook.data.tools.length, 9);
 
   const toolSecret = hook.data.tools[0].headers['x-tool-secret'];
   const unauthTool = await call('GET', `/api/heykoala/tools/status?userId=${kw.data.id}`);
@@ -376,4 +376,25 @@ test('Password auth, multilingual voice NLU, bookings, ratings, and worker direc
   const ksDash = await call('GET', `/api/dashboard?userId=${ksW.data.id}`);
   assert.equal(ksDash.data.user.karyaScore, 2.9);
   assert.equal(ksDash.data.user.karyaStats.rehires, 2);
+
+  // 18. Worker marks work done -> auto-sends confirmation alert to employer -> employer confirms -> saves completedHistory + updates Karya Score
+  const ksJob4 = await call('POST', '/api/jobs', { userId: e.data.id, title: 'AC wiring check', skill: 'electrician', area: 'Pune', pay: 'Rs 900' });
+  const ksBk4 = await call('POST', '/api/bookings', { userId: ksW.data.id, jobId: ksJob4.data.id });
+  await call('POST', `/api/bookings/${ksBk4.data.id}/status`, { userId: e.data.id, status: 'accepted' });
+
+  const wDoneRes = await call('POST', `/api/bookings/${ksBk4.data.id}/worker-done`, { userId: ksW.data.id });
+  assert.equal(wDoneRes.status, 200);
+  assert.equal(wDoneRes.data.booking.status, 'completion_requested');
+
+  const empPoll = await call('GET', `/api/events/poll?userId=${e.data.id}`);
+  assert.ok(empPoll.data.events.some((ev) => ev.type === 'worker_done' && /AC wiring check/.test(ev.message)));
+
+  const ksDone4 = await call('POST', `/api/bookings/${ksBk4.data.id}/status`, {
+    userId: e.data.id, status: 'completed', rating: 5, review: 'Great job', onTime: true, paymentConfirmed: true,
+  });
+  assert.equal(ksDone4.status, 200);
+  assert.equal(ksDone4.data.worker.karyaScore, 3.45);
+
+  const ksDashAfter = await call('GET', `/api/dashboard?userId=${ksW.data.id}`);
+  assert.ok(ksDashAfter.data.user.completedHistory.some((h) => h.bookingId === ksBk4.data.id && h.title === 'AC wiring check' && h.rating === 5));
 });

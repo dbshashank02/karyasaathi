@@ -439,6 +439,8 @@ body.dark .star-btn.on { color: var(--amber); }
 .pill.karya { background: color-mix(in srgb, var(--volt) 22%, transparent); color: #3f6212; font-weight: 800; }
 body.dark .pill.karya { color: var(--volt); }
 .pill.no_show { background: var(--red-soft); color: var(--red); }
+.pill.completion_requested { background: var(--amber-soft); color: #b45309; font-weight: 800; }
+body.dark .pill.completion_requested { color: var(--amber); }
 .karya-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 6px; margin: 4px 0; }
 .karya-check {
   display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 13px; font-weight: 600;
