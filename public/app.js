@@ -829,7 +829,7 @@ function manualLoginView(role) {
 const workerTabs = () => [
   ['home', L('tabHome'), ICONS.home],
   ['jobs', L('tabJobs'), ICONS.jobs],
-  ['skills', 'Skills', ICONS.skills],
+  ['skills', L('tabSkills'), ICONS.skills],
   ['bookings', L('tabBookings'), ICONS.bookings],
   ['profile', L('tabProfile'), ICONS.profile],
 ];
@@ -852,7 +852,7 @@ function workerShell() {
         <h2 class="topbar-title" id="topTitle"></h2>
       </div>
       <div class="nav-controls">
-        <button type="button" class="soft-btn small" data-tab="skills">🎓 Skills</button>
+        <button type="button" class="soft-btn small" data-tab="skills">🎓 ${esc(L('tabSkills'))}</button>
         ${langButtonsHtml()}
         <button type="button" class="icon-btn" data-theme-toggle="1" aria-label="Toggle theme">◐</button>
         <button type="button" class="ghost small" id="topOut">${esc(L('signOut'))}</button>
@@ -1630,42 +1630,42 @@ async function skillsPane(pane) {
   let selSkill = (session.profile && session.profile.skill) || 'all';
   pane.innerHTML = `<div class="bento-banner" style="margin-bottom:14px;">
       <div>
-        <h1>🎓 Improve Your Skills</h1>
-        <p>Watch YouTube training or practice with AI Coach to boost your Karya Score (+0.05 per lesson).</p>
+        <h1>🎓 ${esc(L('skillsHeroTitle'))}</h1>
+        <p>${esc(L('skillsHeroSub'))}</p>
       </div>
       <div class="pill karya" id="skillsKsBadge" style="font-size:14px; padding:8px 14px;">Karya 3.00 / 5.0</div>
     </div>
     <div class="chips" id="skFilter">
-      <button type="button" class="chip ${selSkill === 'all' ? 'on' : ''}" data-sk="all">All Skills</button>
+      <button type="button" class="chip ${selSkill === 'all' ? 'on' : ''}" data-sk="all">${esc(L('allSkills'))}</button>
       ${['electrician', 'plumber', 'painter', 'carpenter', 'driver', 'cook', 'other'].map((s) =>
         `<button type="button" class="chip ${selSkill === s ? 'on' : ''}" data-sk="${s}">${skillInfo(s).icon} ${esc(skillLabel(s))}</button>`
       ).join('')}
     </div>
     <section class="card stack" style="margin-bottom:14px;">
       <div class="row">
-        <h3 style="margin:0;">🤖 AI Skill Coach</h3>
+        <h3 style="margin:0;">🤖 ${esc(L('aiCoachTitle'))}</h3>
         <span class="pill">+0.05 Karya Score</span>
       </div>
       <div class="chips" style="margin-bottom:0;" id="coachPrompts">
-        <button type="button" class="chip" data-cp="Safety checks before starting work">🛡️ Safety Tips</button>
-        <button type="button" class="chip" data-cp="Quality finish checklist to get 5 stars">⭐ Quality Checklist</button>
-        <button type="button" class="chip" data-cp="How to talk politely with customers">🤝 Client Etiquette</button>
+        <button type="button" class="chip" data-cp="${esc(L('safetyTipsBtn'))}">🛡️ ${esc(L('safetyTipsBtn'))}</button>
+        <button type="button" class="chip" data-cp="${esc(L('qualityTipsBtn'))}">⭐ ${esc(L('qualityTipsBtn'))}</button>
+        <button type="button" class="chip" data-cp="${esc(L('etiquetteTipsBtn'))}">🤝 ${esc(L('etiquetteTipsBtn'))}</button>
       </div>
       <form id="coachForm" class="chatbar">
-        <input id="coachInput" placeholder="Ask AI Coach how to improve your skill..." autocomplete="off">
-        <button class="volt-btn">Ask AI</button>
+        <input id="coachInput" placeholder="${esc(L('coachPlaceholder'))}" autocomplete="off">
+        <button class="volt-btn">${esc(L('askAiBtn'))}</button>
       </form>
       <div id="coachAnswer" class="hidden" style="background:var(--bg); border:1px solid var(--line); border-radius:14px; padding:12px;">
         <p id="coachReply" style="margin:0 0 8px;"></p>
-        <button type="button" class="green-btn small" id="coachCompleteBtn">✅ Mark AI Coaching Done (+0.05)</button>
+        <button type="button" class="green-btn small" id="coachCompleteBtn">✅ ${esc(L('markCoachDone'))}</button>
       </div>
     </section>
-    <h3 style="margin:4px 0 10px;">📺 YouTube Video Lessons</h3>
+    <h3 style="margin:4px 0 10px;">📺 ${esc(L('youtubeLessonsTitle'))}</h3>
     <div id="lessonList" class="grid"></div>`;
 
   const loadLessons = async () => {
     try {
-      const d = await api(`/api/skills/lessons?userId=${session.id}&skill=${encodeURIComponent(selSkill)}`);
+      const d = await api(`/api/skills/lessons?userId=${session.id}&skill=${encodeURIComponent(selSkill)}&lang=${encodeURIComponent(lang)}`);
       if (mySeq !== navSeq || !$('lessonList')) return;
       if ($('skillsKsBadge')) $('skillsKsBadge').textContent = `Karya ${(d.karyaScore ?? 3.0).toFixed(2)} / 5.0`;
       const lessons = d.lessons || [];
@@ -1677,19 +1677,19 @@ async function skillsPane(pane) {
         <h3 style="margin:0;">${esc(l.title)}</h3>
         <p class="muted small" style="margin:0;">💡 ${esc(l.tips)}</p>
         <div class="actions-col">
-          <a class="soft-btn small" style="text-decoration:none; display:inline-flex; align-items:center;" href="${esc(l.youtubeUrl)}" target="_blank" rel="noopener noreferrer">▶️ Watch on YouTube</a>
+          <a class="soft-btn small" style="text-decoration:none; display:inline-flex; align-items:center;" href="${esc(l.youtubeUrl)}" target="_blank" rel="noopener noreferrer">▶️ ${esc(L('watchYoutube'))}</a>
           ${l.completed
-            ? `<button type="button" class="green-btn small" disabled>✓ Completed (+0.05)</button>`
-            : `<button type="button" class="volt-btn small" data-done-lesson="${l.id}">✅ Complete (+0.05)</button>`}
+            ? `<button type="button" class="green-btn small" disabled>✓ ${esc(L('completedLesson'))}</button>`
+            : `<button type="button" class="volt-btn small" data-done-lesson="${l.id}">✅ ${esc(L('completeLesson'))}</button>`}
         </div>
-      </article>`).join('') : empty('No lessons found for this skill.');
+      </article>`).join('') : empty(L('noLessons'));
 
       $('lessonList').querySelectorAll('[data-done-lesson]').forEach((btn) => {
         btn.onclick = async () => {
           btn.disabled = true;
           try {
             const res = await api('/api/skills/complete', 'POST', { userId: session.id, lessonId: btn.dataset.doneLesson, method: 'youtube' });
-            showVoiceBanner(`🎓 <strong>Lesson completed! Karya Score: ${res.karyaScore.toFixed(2)} / 5.0</strong>`, 5000);
+            showVoiceBanner(`🎓 <strong>Karya Score: ${res.karyaScore.toFixed(2)} / 5.0</strong>`, 5000);
             loadLessons();
           } catch (err) {
             btn.disabled = false;
@@ -1700,7 +1700,7 @@ async function skillsPane(pane) {
 
       syncScreenState({
         tab: 'skills',
-        pageTitle: 'Skills',
+        pageTitle: L('tabSkills'),
         filters: { skill: selSkill },
         visibleItems: lessons.slice(0, 12).map((l, i) => ({ index: i + 1, type: 'lesson', id: l.id, title: l.title, completed: l.completed })),
         summary: `Skills tab (skill=${selSkill}): Karya Score ${(d.karyaScore ?? 3.0).toFixed(2)}/5, showing ${lessons.length} YouTube lessons + AI Coach.`,
@@ -1718,12 +1718,13 @@ async function skillsPane(pane) {
 
   const askCoach = async (question) => {
     $('coachAnswer').classList.remove('hidden');
-    $('coachReply').textContent = 'Thinking...';
+    $('coachReply').textContent = L('thinking');
     try {
       const res = await api('/api/skills/ai-coach', 'POST', {
         userId: session.id,
         skill: selSkill === 'all' ? ((session.profile && session.profile.skill) || 'other') : selSkill,
         question,
+        lang,
       });
       $('coachReply').textContent = res.reply;
     } catch (err) {
